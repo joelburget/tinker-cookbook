@@ -12,11 +12,13 @@ import logging
 import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
+import sqlite3
 
 import chz
 import tinker
 from tinker.lib.public_interfaces import APIFuture
-from tinker_cookbook import checkpoint_utils
+from tinker_cookbook import checkpoint_utils, model_info
 from tinker_cookbook.display import colorize_example
 from tinker_cookbook.eval.evaluators import (
     Evaluator,
@@ -24,15 +26,66 @@ from tinker_cookbook.eval.evaluators import (
     SamplingClientEvaluator,
     TrainingClientEvaluator,
 )
+from tinker_cookbook.hyperparam_utils import get_lr
 from tinker_cookbook.supervised.common import compute_mean_nll
 from tinker_cookbook.supervised.nll_evaluator import NLLEvaluator
-from tinker_cookbook.supervised.types import SupervisedDatasetBuilder
+from tinker_cookbook.supervised.types import (
+    SupervisedDatasetBuilder,
+    ChatDatasetBuilder,
+    SupervisedDataset,
+    ChatDatasetBuilderCommonConfig,
+)
 from tinker_cookbook.tokenizer_utils import get_tokenizer
 from tinker_cookbook.utils import ml_log
 from tinker_cookbook.utils.lr_scheduling import compute_schedule_lr_multiplier
 from tinker_cookbook.utils.misc_utils import timed
 
+
 logger = logging.getLogger(__name__)
+
+
+class SpecialTokenDataset(SupervisedDataset):
+    def __init__(
+        self, db_conn: sqlite3.Connection, table_name: str, batch_size: int, train_or_test: str
+    ):
+        self.db_conn = db_conn
+        self.table_name = table_name
+        self.batch_size = batch_size
+        self.train_or_test = train_or_test
+
+    def get_batch(self, index: int) -> list[tinker.Datum]:
+        cur = self.db_conn.cursor()
+        cur.execute(
+            f"SELECT * FROM {self.table_name} LIMIT {self.batch_size} OFFSET {index * self.batch_size}"
+        )
+        rows = cur.fetchall()
+        return rows
+
+    def __len__(self) -> int:
+        cur = self.db_conn.cursor()
+        cur.execute(f"SELECT COUNT(*) FROM {self.table_name}")
+        count = cur.fetchone()[0]
+        return count // self.batch_size
+
+
+@chz.chz
+class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
+    db_path: Path
+    table_name: str = "dataset"
+    batch_size: int = 128
+
+    @chz.validate
+    def _validate_db_path(self) -> None:
+        if not self.db_path.exists():
+            raise ValueError(f"{self.db_path} doesn't exist")
+
+    def __call__(self) -> tuple[SpecialTokenDataset, SpecialTokenDataset]:
+        conn = sqlite3.connect(self.db_path)
+
+        return (
+            SpecialTokenDataset(conn, self.table_name, self.batch_size, "train"),
+            SpecialTokenDataset(conn, self.table_name, self.batch_size, "test"),
+        )
 
 
 @chz.chz
@@ -40,10 +93,26 @@ class Config:
     """Configuration for supervised fine-tuning."""
 
     # Required parameters
-    log_path: str = chz.field(munger=lambda _, s: os.path.expanduser(s))
-    model_name: str
+    log_path: str = chz.field(
+        munger=lambda _, s: os.path.expanduser(s), default="./tinker-train-log"
+    )
+    model_name: str = "Qwen/Qwen3-8B"  # try after it's working: "Qwen/Qwen3-30B-A3B-Instruct-2507"
     load_checkpoint_path: str | None = None
-    dataset_builder: SupervisedDatasetBuilder
+    db_path: Path = Path("./dataset.db").resolve()
+
+    @chz.init_property
+    def dataset_builder(self) -> SupervisedDatasetBuilder:
+        renderer_name = model_info.get_recommended_renderer_name(self.model_name)
+        return SpecialTokenDatasetBuilder(
+            db_path=self.db_path,
+            common_config=ChatDatasetBuilderCommonConfig(
+                model_name_for_tokenizer=self.model_name,
+                renderer_name=renderer_name,
+                max_length=None,
+                batch_size=128,
+                train_on_what=None,
+            ),
+        )
 
     # Training parameters
     learning_rate: float = 1e-4
