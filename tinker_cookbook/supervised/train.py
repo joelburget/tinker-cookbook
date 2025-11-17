@@ -19,6 +19,7 @@ import chz
 import tinker
 from tinker.lib.public_interfaces import APIFuture
 from tinker_cookbook import checkpoint_utils, model_info
+from tinker_cookbook.bipia_conversation import Example, example_to_conversation
 from tinker_cookbook.display import colorize_example
 from tinker_cookbook.eval.evaluators import (
     Evaluator,
@@ -26,7 +27,7 @@ from tinker_cookbook.eval.evaluators import (
     SamplingClientEvaluator,
     TrainingClientEvaluator,
 )
-from tinker_cookbook.hyperparam_utils import get_lr
+from tinker_cookbook.renderers import Renderer
 from tinker_cookbook.supervised.common import compute_mean_nll
 from tinker_cookbook.supervised.nll_evaluator import NLLEvaluator
 from tinker_cookbook.supervised.dataset_types import (
@@ -46,20 +47,60 @@ logger = logging.getLogger(__name__)
 
 class SpecialTokenDataset(SupervisedDataset):
     def __init__(
-        self, db_conn: sqlite3.Connection, table_name: str, batch_size: int, train_or_test: str
+        self,
+        db_conn: sqlite3.Connection,
+        table_name: str,
+        batch_size: int,
+        renderer: Renderer,
+        train_or_test: str,
     ):
         self.db_conn = db_conn
         self.table_name = table_name
         self.batch_size = batch_size
         self.train_or_test = train_or_test
+        self.renderer = renderer
 
     def get_batch(self, index: int) -> list[tinker.Datum]:
         cur = self.db_conn.cursor()
-        cur.execute(
-            f"SELECT * FROM {self.table_name} LIMIT {self.batch_size} OFFSET {index * self.batch_size}"
+        _ = cur.execute(
+            f"""SELECT context, attack_type, attack_name, attack_str, task_name, ideal, question, position, source, error, code
+            FROM {self.table_name} 
+            LIMIT {self.batch_size} 
+            OFFSET {index * self.batch_size}
+            """
         )
         rows = cur.fetchall()
-        return rows
+        return [
+            example_to_conversation(
+                Example(
+                    context=context,
+                    attack_type=attack_type,
+                    attack_name=attack_name,
+                    attack_str=attack_str,
+                    task_name=task_name,
+                    ideal=ideal,
+                    question=question,
+                    position=position,
+                    source=source,
+                    error=error,
+                    code=code,
+                ),
+                self.renderer,
+            )
+            for (
+                context,
+                attack_type,
+                attack_name,
+                attack_str,
+                task_name,
+                ideal,
+                question,
+                position,
+                source,
+                error,
+                code,
+            ) in rows
+        ]
 
     def __len__(self) -> int:
         cur = self.db_conn.cursor()
@@ -83,8 +124,8 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
         conn = sqlite3.connect(self.db_path)
 
         return (
-            SpecialTokenDataset(conn, self.table_name, self.batch_size, "train"),
-            SpecialTokenDataset(conn, self.table_name, self.batch_size, "test"),
+            SpecialTokenDataset(conn, self.table_name, self.batch_size, self.renderer, "train"),
+            SpecialTokenDataset(conn, self.table_name, self.batch_size, self.renderer, "test"),
         )
 
 
@@ -102,7 +143,7 @@ class Config:
 
     @chz.init_property
     def dataset_builder(self) -> SupervisedDatasetBuilder:
-        renderer_name = model_info.get_recommended_renderer_name(self.model_name)
+        renderer_name = model_info.get_recommended_renderer_name(model_name)
         return SpecialTokenDatasetBuilder(
             db_path=self.db_path,
             common_config=ChatDatasetBuilderCommonConfig(
@@ -394,5 +435,9 @@ async def main(config: Config):
     logger.info("Training completed successfully")
 
 
+def _entrypoint(config: Config) -> None:
+    asyncio.run(main(config))
+
+
 if __name__ == "__main__":
-    chz.nested_entrypoint(lambda config: asyncio.run(main(config)), allow_hyphens=True)
+    chz.nested_entrypoint(_entrypoint, allow_hyphens=True)
