@@ -29,7 +29,7 @@ from tinker_cookbook.supervised.data import (
     StreamingSupervisedDatasetFromHFDataset,
     conversation_to_datum,
 )
-from tinker_cookbook.supervised.types import (
+from tinker_cookbook.supervised.dataset_types import (
     ChatDatasetBuilder,
     ChatDatasetBuilderCommonConfig,
     SupervisedDataset,

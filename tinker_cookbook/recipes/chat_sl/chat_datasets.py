@@ -14,7 +14,7 @@ from tinker_cookbook.supervised.data import (
     SupervisedDatasetFromHFDataset,
     conversation_to_datum,
 )
-from tinker_cookbook.supervised.types import ChatDatasetBuilder, SupervisedDataset
+from tinker_cookbook.supervised.dataset_types import ChatDatasetBuilder, SupervisedDataset
 
 logger = logging.getLogger(__name__)
 

@@ -29,7 +29,7 @@ from tinker_cookbook.eval.evaluators import (
 from tinker_cookbook.hyperparam_utils import get_lr
 from tinker_cookbook.supervised.common import compute_mean_nll
 from tinker_cookbook.supervised.nll_evaluator import NLLEvaluator
-from tinker_cookbook.supervised.types import (
+from tinker_cookbook.supervised.dataset_types import (
     SupervisedDatasetBuilder,
     ChatDatasetBuilder,
     SupervisedDataset,

@@ -12,7 +12,7 @@ from tinker_cookbook.recipes.preference.datasets import HHHComparisonBuilder
 from tinker_cookbook.renderers import TrainOnWhat
 from tinker_cookbook.rl import preference_envs, train
 from tinker_cookbook.supervised import train as supervised_train
-from tinker_cookbook.supervised.types import ChatDatasetBuilderCommonConfig
+from tinker_cookbook.supervised.dataset_types import ChatDatasetBuilderCommonConfig
 
 logger = logging.getLogger(__name__)
 

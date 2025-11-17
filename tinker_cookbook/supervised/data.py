@@ -11,7 +11,7 @@ import datasets
 import tinker
 from tinker_cookbook.renderers import Message, Renderer, TrainOnWhat
 from tinker_cookbook.supervised.common import datum_from_tokens_weights
-from tinker_cookbook.supervised.types import ChatDatasetBuilder, SupervisedDataset
+from tinker_cookbook.supervised.dataset_types import ChatDatasetBuilder, SupervisedDataset
 
 
 def conversation_to_datum(

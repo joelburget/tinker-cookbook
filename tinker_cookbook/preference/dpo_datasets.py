@@ -8,7 +8,7 @@ from tinker_cookbook.preference.types import (
 )
 from tinker_cookbook.supervised.common import datum_from_tokens_weights
 from tinker_cookbook.supervised.data import SupervisedDatasetFromHFDataset
-from tinker_cookbook.supervised.types import ChatDatasetBuilder, SupervisedDataset
+from tinker_cookbook.supervised.dataset_types import ChatDatasetBuilder, SupervisedDataset
 
 
 @chz.chz

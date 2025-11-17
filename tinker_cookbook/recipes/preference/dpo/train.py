@@ -15,7 +15,7 @@ from tinker_cookbook.recipes.preference.datasets import (
     HHHComparisonBuilder,
     UltraFeedbackComparisonBuilder,
 )
-from tinker_cookbook.supervised.types import ChatDatasetBuilder, ChatDatasetBuilderCommonConfig
+from tinker_cookbook.supervised.dataset_types import ChatDatasetBuilder, ChatDatasetBuilderCommonConfig
 
 
 @chz.chz

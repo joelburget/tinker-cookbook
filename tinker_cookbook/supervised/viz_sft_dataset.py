@@ -4,7 +4,7 @@ Script to visualize supervised datasets in the terminal.
 
 import chz
 from tinker_cookbook import model_info
-from tinker_cookbook.supervised.types import (
+from tinker_cookbook.supervised.dataset_types import (
     ChatDatasetBuilderCommonConfig,
     SupervisedDatasetBuilder,
 )
