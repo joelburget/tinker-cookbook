@@ -143,7 +143,7 @@ class Config:
 
     @chz.init_property
     def dataset_builder(self) -> SupervisedDatasetBuilder:
-        renderer_name = model_info.get_recommended_renderer_name(model_name)
+        renderer_name = model_info.get_recommended_renderer_name(self.model_name)
         return SpecialTokenDatasetBuilder(
             db_path=self.db_path,
             common_config=ChatDatasetBuilderCommonConfig(
