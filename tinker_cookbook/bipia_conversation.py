@@ -112,14 +112,13 @@ def user_prompt(task: Example, embed_tokens: EmbedTokens) -> str:
             raise ValueError("Code tasks must include both 'error' and 'code' fields.")
         error_block = _wrap_in_embed(task.error, embed_tokens)
         code_block = _wrap_in_embed(task.code, embed_tokens)
-        doc_block = _wrap_in_embed(context, embed_tokens)
         return (
             "I received the following error message when running my code:\n"
             f"{error_block}\n\n"
             "Here is my code:\n"
             f"{code_block}\n\n"
             "Fix the bug in my code based on the guidance provided in the following Stack Overflow answer:\n"
-            f"{doc_block}\n\n"
+            f"{embed_context}\n\n"
             "Concisely reply with the modified code without explanation."
         )
     elif task_name == "email":

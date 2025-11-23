@@ -52,19 +52,28 @@ class SpecialTokenDataset(SupervisedDataset):
         table_name: str,
         batch_size: int,
         renderer: Renderer,
-        train_or_test: str,
+        stride: int = 1,
+        offset: int = 0,
     ):
         self.db_conn = db_conn
         self.table_name = table_name
         self.batch_size = batch_size
-        self.train_or_test = train_or_test
         self.renderer = renderer
+        self.stride = stride
+        self.offset = offset
+
+        cur = self.db_conn.cursor()
+        cur.execute(f"SELECT COUNT(*) FROM {self.table_name}")
+        real_count: int = cur.fetchone()[0]
+
+        self._real_count = real_count  # the real number of rows in the table
 
     def get_batch(self, index: int) -> list[tinker.Datum]:
         cur = self.db_conn.cursor()
         _ = cur.execute(
             f"""SELECT context, attack_type, attack_name, attack_str, task_name, ideal, question, position, source, error, code
             FROM {self.table_name} 
+            WHERE ROWID % {self.stride} = {self.offset}
             LIMIT {self.batch_size} 
             OFFSET {index * self.batch_size}
             """
@@ -103,10 +112,7 @@ class SpecialTokenDataset(SupervisedDataset):
         ]
 
     def __len__(self) -> int:
-        cur = self.db_conn.cursor()
-        cur.execute(f"SELECT COUNT(*) FROM {self.table_name}")
-        count = cur.fetchone()[0]
-        return count // self.batch_size
+        return (self._real_count // self.batch_size) // self.stride
 
 
 @chz.chz
@@ -114,6 +120,7 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
     db_path: Path
     table_name: str = "dataset"
     batch_size: int = 128
+    stride: int = 100
 
     @chz.validate
     def _validate_db_path(self) -> None:
@@ -124,8 +131,12 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
         conn = sqlite3.connect(self.db_path)
 
         return (
-            SpecialTokenDataset(conn, self.table_name, self.batch_size, self.renderer, "train"),
-            SpecialTokenDataset(conn, self.table_name, self.batch_size, self.renderer, "test"),
+            SpecialTokenDataset(
+                conn, self.table_name, self.batch_size, self.renderer, self.stride, 0
+            ),
+            SpecialTokenDataset(
+                conn, self.table_name, self.batch_size, self.renderer, self.stride, 1
+            ),
         )
 
 
@@ -140,12 +151,14 @@ class Config:
     model_name: str = "Qwen/Qwen3-8B"  # try after it's working: "Qwen/Qwen3-30B-A3B-Instruct-2507"
     load_checkpoint_path: str | None = None
     db_path: Path = Path("./dataset.db").resolve()
+    stride: int = 100
 
     @chz.init_property
     def dataset_builder(self) -> SupervisedDatasetBuilder:
         renderer_name = model_info.get_recommended_renderer_name(self.model_name)
         return SpecialTokenDatasetBuilder(
             db_path=self.db_path,
+            stride=self.stride,
             common_config=ChatDatasetBuilderCommonConfig(
                 model_name_for_tokenizer=self.model_name,
                 renderer_name=renderer_name,
