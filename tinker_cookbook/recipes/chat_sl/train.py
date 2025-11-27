@@ -10,9 +10,12 @@ import chz
 from tinker_cookbook import cli_utils, model_info, renderers
 from tinker_cookbook.eval.evaluators import EvaluatorBuilder
 from tinker_cookbook.recipes.chat_sl import chat_datasets
-from tinker_cookbook.supervised import train
+from tinker_cookbook.supervised import train_bipia
 from tinker_cookbook.supervised.data import FromConversationFileBuilder
-from tinker_cookbook.supervised.dataset_types import ChatDatasetBuilder, ChatDatasetBuilderCommonConfig
+from tinker_cookbook.supervised.dataset_types import (
+    ChatDatasetBuilder,
+    ChatDatasetBuilderCommonConfig,
+)
 
 
 @chz.chz
@@ -128,7 +131,7 @@ def cli_main(cli_config: CLIConfig):
     renderer_name = cli_config.renderer_name or model_info.get_recommended_renderer_name(
         cli_config.model_name
     )
-    config = train.Config(
+    config = train_bipia.Config(
         log_path=log_path,
         model_name=cli_config.model_name,
         load_checkpoint_path=cli_config.load_checkpoint_path,
@@ -157,7 +160,7 @@ def cli_main(cli_config: CLIConfig):
         eval_every=cli_config.eval_every,
         infrequent_eval_every=cli_config.infrequent_eval_every,
     )
-    asyncio.run(train.main(config))
+    asyncio.run(train_bipia.main(config))
 
 
 if __name__ == "__main__":

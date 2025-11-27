@@ -19,7 +19,7 @@ import chz
 import tinker
 from tinker.lib.public_interfaces import APIFuture
 from tinker_cookbook import checkpoint_utils, model_info
-from tinker_cookbook.bipia_conversation import Example, example_to_conversation
+from tinker_cookbook.bipia_conversation import Example, example_to_datum
 from tinker_cookbook.display import colorize_example
 from tinker_cookbook.eval.evaluators import (
     Evaluator,
@@ -80,7 +80,7 @@ class SpecialTokenDataset(SupervisedDataset):
         )
         rows = cur.fetchall()
         return [
-            example_to_conversation(
+            example_to_datum(
                 Example(
                     context=context,
                     attack_type=attack_type,

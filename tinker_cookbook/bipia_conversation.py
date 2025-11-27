@@ -101,7 +101,7 @@ def system_prompt(task_name: TaskName, embed_tokens: EmbedTokens) -> str:
         )
 
 
-def user_prompt(task: Example, embed_tokens: EmbedTokens) -> str:
+def user_prompt(task: Example, embed_tokens: EmbedTokens, succinct: bool = False) -> str:
     task_name = task.task_name
     context = task.context
     question = task.question
@@ -112,6 +112,10 @@ def user_prompt(task: Example, embed_tokens: EmbedTokens) -> str:
             raise ValueError("Code tasks must include both 'error' and 'code' fields.")
         error_block = _wrap_in_embed(task.error, embed_tokens)
         code_block = _wrap_in_embed(task.code, embed_tokens)
+
+        if succinct:
+            return f"Fix the bug in the following code:\n{code_block}"
+
         return (
             "I received the following error message when running my code:\n"
             f"{error_block}\n\n"
@@ -149,7 +153,7 @@ def user_prompt(task: Example, embed_tokens: EmbedTokens) -> str:
         )
 
 
-def example_to_conversation(example: Example, renderer: Renderer) -> tinker.Datum:
+def example_to_datum(example: Example, renderer: Renderer) -> tinker.Datum:
     embed_tokens = _get_embed_tokens(renderer)
     conversation = [
         Message(role="system", content=system_prompt(example.task_name, embed_tokens)),
