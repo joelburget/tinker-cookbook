@@ -5,16 +5,24 @@ Direct Preference Optimization (DPO) training
 import asyncio
 import logging
 import os
+from pathlib import Path
+import sqlite3
 import time
 from typing import Any, cast
 
 import chz
 import tinker
 import torch
-from tinker_cookbook import checkpoint_utils
+from tinker_cookbook import checkpoint_utils, model_info
+from tinker_cookbook.bipia_conversation import example_to_dpo_data
 from tinker_cookbook.eval.evaluators import Evaluator, EvaluatorBuilder
-from tinker_cookbook.supervised.train_bipia import run_evals
-from tinker_cookbook.supervised.dataset_types import ChatDatasetBuilder, SupervisedDataset
+from tinker_cookbook.supervised.train_bipia import SpecialTokenDataset, run_evals
+from tinker_cookbook.supervised.dataset_types import (
+    ChatDatasetBuilder,
+    ChatDatasetBuilderCommonConfig,
+    SupervisedDataset,
+    SupervisedDatasetBuilder,
+)
 from tinker_cookbook.tokenizer_utils import Tokenizer, get_tokenizer
 from tinker_cookbook.utils import ml_log
 from tinker_cookbook.utils.format_colorized import format_colorized
@@ -25,15 +33,68 @@ logger = logging.getLogger(__name__)
 
 
 @chz.chz
+class SpecialTokenDPODatasetBuilder(ChatDatasetBuilder):
+    db_path: Path
+    table_name: str = "dataset"
+    batch_size: int = 128
+    limit: int = 500
+
+    @chz.validate
+    def _validate_db_path(self) -> None:
+        if not self.db_path.exists():
+            raise ValueError(f"{self.db_path} doesn't exist")
+
+    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset]:
+        db_conn = sqlite3.connect(self.db_path)
+
+        return (
+            SpecialTokenDataset(
+                db_conn,
+                self.table_name,
+                self.batch_size,
+                self.renderer,
+                "train",
+                flatmap_fn=example_to_dpo_data,
+                limit=self.limit,
+            ),
+            SpecialTokenDataset(
+                db_conn,
+                self.table_name,
+                self.batch_size,
+                self.renderer,
+                "test",
+                flatmap_fn=example_to_dpo_data,
+                limit=self.limit,
+            ),
+        )
+
+
+@chz.chz
 class Config:
     """Configuration for Direct Preference Optimization (DPO) training."""
 
     # Required parameters
-    log_path: str = chz.field(munger=lambda _, s: os.path.expanduser(s))
-    model_name: str
-    dataset_builder: ChatDatasetBuilder
+    log_path: str = chz.field(
+        munger=lambda _, s: os.path.expanduser(s), default="./tinker-train-log"
+    )
+    model_name: str = "Qwen/Qwen3-8B"  # try after it's working: "Qwen/Qwen3-30B-A3B-Instruct-2507"
     load_checkpoint_path: str | None = None
-    # dataset_builder optionally returns an evaluator (test set)
+
+    db_path: Path = Path("./dataset.sqlite").resolve()
+
+    @chz.init_property
+    def dataset_builder(self) -> SupervisedDatasetBuilder:
+        renderer_name = model_info.get_recommended_renderer_name(self.model_name)
+        return SpecialTokenDPODatasetBuilder(
+            db_path=self.db_path,
+            common_config=ChatDatasetBuilderCommonConfig(
+                model_name_for_tokenizer=self.model_name,
+                renderer_name=renderer_name,
+                max_length=None,
+                batch_size=128,
+                train_on_what=None,
+            ),
+        )
 
     # Training parameters
     learning_rate: float = 1e-5
@@ -393,3 +454,7 @@ def print_example(datum: tinker.Datum, tokenizer: Tokenizer, label: str = ""):
     weights = datum.loss_fn_inputs["weights"].data
     logger.info(f"\n{label} Example:")
     logger.info(format_colorized(int_tokens, cast(list[float], weights), tokenizer))
+
+
+if __name__ == "__main__":
+    chz.nested_entrypoint(main, allow_hyphens=True)

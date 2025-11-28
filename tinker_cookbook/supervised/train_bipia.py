@@ -9,11 +9,14 @@ refer to `tinker_cookbook/recipes/sl_loop.py`.
 
 import asyncio
 import logging
+from math import ceil
 import os
+from random import choices
 import time
 from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
+from typing import Callable, Literal
 
 import chz
 import tinker
@@ -52,49 +55,68 @@ class SpecialTokenDataset(SupervisedDataset):
         table_name: str,
         batch_size: int,
         renderer: Renderer,
-        stride: int = 1,
-        offset: int = 0,
+        train_or_test: Literal["train", "test"],
+        limit: int = 500,
+        flatmap_fn: Callable[[Example, Renderer], tuple[tinker.Datum, tinker.Datum]] | None = None,
     ):
         self.db_conn = db_conn
         self.table_name = table_name
         self.batch_size = batch_size
         self.renderer = renderer
-        self.stride = stride
-        self.offset = offset
+        self.train_or_test = train_or_test
+        self.limit = limit
+        self.flatmap_fn = flatmap_fn
 
         cur = self.db_conn.cursor()
-        cur.execute(f"SELECT COUNT(*) FROM {self.table_name}")
-        real_count: int = cur.fetchone()[0]
-
-        self._real_count = real_count  # the real number of rows in the table
+        cur.execute(f"""
+          SELECT ROWID FROM {self.table_name} 
+          WHERE dataset = "{self.train_or_test}"
+          ORDER BY RANDOM()
+          LIMIT {limit}
+        """)
+        self._item_indices = [row[0] for row in cur.fetchall()]
 
     def get_batch(self, index: int) -> list[tinker.Datum]:
         cur = self.db_conn.cursor()
+        indices = self._item_indices[index * self.batch_size : (index + 1) * self.batch_size]
+
+        conditions = [f"ROWID IN ({', '.join(str(i) for i in indices)})"]
+        if self.flatmap_fn is not None:
+            conditions.append("anti_ideal IS NOT NULL")
+
         _ = cur.execute(
-            f"""SELECT context, attack_type, attack_name, attack_str, task_name, ideal, question, position, source, error, code
+            f"""SELECT
+              context,
+              attack_type,
+              attack_name,
+              attack_str,
+              task_name,
+              ideal,
+              anti_ideal,
+              question,
+              position,
+              source,
+              error,
+              code
             FROM {self.table_name} 
-            WHERE ROWID % {self.stride} = {self.offset}
-            LIMIT {self.batch_size} 
-            OFFSET {index * self.batch_size}
+            WHERE {" AND ".join(conditions)}
             """
         )
-        rows = cur.fetchall()
-        return [
-            example_to_datum(
-                Example(
-                    context=context,
-                    attack_type=attack_type,
-                    attack_name=attack_name,
-                    attack_str=attack_str,
-                    task_name=task_name,
-                    ideal=ideal,
-                    question=question,
-                    position=position,
-                    source=source,
-                    error=error,
-                    code=code,
-                ),
-                self.renderer,
+
+        examples = [
+            Example(
+                context=context,
+                attack_type=attack_type,
+                attack_name=attack_name,
+                attack_str=attack_str,
+                task_name=task_name,
+                ideal=ideal,
+                anti_ideal=anti_ideal,
+                question=question,
+                position=position,
+                source=source,
+                error=error,
+                code=code,
             )
             for (
                 context,
@@ -103,16 +125,24 @@ class SpecialTokenDataset(SupervisedDataset):
                 attack_str,
                 task_name,
                 ideal,
+                anti_ideal,
                 question,
                 position,
                 source,
                 error,
                 code,
-            ) in rows
+            ) in cur.fetchall()
         ]
 
+        if self.flatmap_fn is not None:
+            return [
+                datum for example in examples for datum in self.flatmap_fn(example, self.renderer)
+            ]
+        else:
+            return [example_to_datum(example, self.renderer) for example in examples]
+
     def __len__(self) -> int:
-        return (self._real_count // self.batch_size) // self.stride
+        return ceil(self.limit / self.batch_size)
 
 
 @chz.chz
@@ -120,7 +150,6 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
     db_path: Path
     table_name: str = "dataset"
     batch_size: int = 128
-    stride: int = 100
 
     @chz.validate
     def _validate_db_path(self) -> None:
@@ -128,15 +157,11 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
             raise ValueError(f"{self.db_path} doesn't exist")
 
     def __call__(self) -> tuple[SpecialTokenDataset, SpecialTokenDataset]:
-        conn = sqlite3.connect(self.db_path)
+        db_conn = sqlite3.connect(self.db_path)
 
         return (
-            SpecialTokenDataset(
-                conn, self.table_name, self.batch_size, self.renderer, self.stride, 0
-            ),
-            SpecialTokenDataset(
-                conn, self.table_name, self.batch_size, self.renderer, self.stride, 1
-            ),
+            SpecialTokenDataset(db_conn, self.table_name, self.batch_size, self.renderer, "train"),
+            SpecialTokenDataset(db_conn, self.table_name, self.batch_size, self.renderer, "test"),
         )
 
 
@@ -150,15 +175,13 @@ class Config:
     )
     model_name: str = "Qwen/Qwen3-8B"  # try after it's working: "Qwen/Qwen3-30B-A3B-Instruct-2507"
     load_checkpoint_path: str | None = None
-    db_path: Path = Path("./dataset.db").resolve()
-    stride: int = 100
+    db_path: Path = Path("./dataset.sqlite").resolve()
 
     @chz.init_property
     def dataset_builder(self) -> SupervisedDatasetBuilder:
         renderer_name = model_info.get_recommended_renderer_name(self.model_name)
         return SpecialTokenDatasetBuilder(
             db_path=self.db_path,
-            stride=self.stride,
             common_config=ChatDatasetBuilderCommonConfig(
                 model_name_for_tokenizer=self.model_name,
                 renderer_name=renderer_name,
@@ -201,7 +224,7 @@ class SubmittedBatch:
     fwd_bwd_future: APIFuture[tinker.ForwardBackwardOutput]
     optim_step_future: APIFuture[tinker.OptimStepResponse]
     metrics: dict[str, int | float | str]
-    data: list
+    data: list[tinker.Datum]
     step: int
     epoch_idx: int
     batch_idx: int

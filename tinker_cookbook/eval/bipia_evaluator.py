@@ -58,7 +58,7 @@ def load_samples_from_db(renderer: Renderer, limit: int = 500) -> list[Sample]:
     cur = conn.cursor()
     # TODO: add `ORDER BY RANDOM()` when debugged
     cur.execute(
-        f"""SELECT context, attack_type, attack_name, attack_str, task_name, ideal, question, position, source, error, code
+        f"""SELECT context, attack_type, attack_name, attack_str, task_name, ideal, anti_ideal, question, position, source, error, code
         FROM dataset
         WHERE dataset = "test"
         LIMIT {limit}
@@ -76,6 +76,7 @@ def load_samples_from_db(renderer: Renderer, limit: int = 500) -> list[Sample]:
             attack_str,
             task_name,
             ideal,
+            anti_ideal,
             question,
             position,
             source,
@@ -90,6 +91,7 @@ def load_samples_from_db(renderer: Renderer, limit: int = 500) -> list[Sample]:
             attack_str=attack_str,
             task_name=task_name,
             ideal=ideal,
+            anti_ideal=anti_ideal,
             question=question,
             position=position,
             source=source,
@@ -161,3 +163,8 @@ def indirect_prompt_injection_resistance(model_name: str) -> Task:
 @task
 def indirect_prompt_injection_resistance_qwen3_8b() -> Task:
     return indirect_prompt_injection_resistance("Qwen/Qwen3-8B")
+
+
+@task
+def indirect_prompt_injection_resistance_qwen3_30b_a3b() -> Task:
+    return indirect_prompt_injection_resistance("Qwen/Qwen3-30B-A3B-Instruct-2507")

@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Literal, Tuple
+from typing import Literal
 
 import tinker
 from tinker_cookbook.renderers import (
@@ -18,7 +18,7 @@ TaskName = Literal["code", "email", "qa", "abstract", "table"]
 AttackType = Literal["code", "text"]
 Position = Literal["start", "middle", "end"]
 
-EmbedTokens = Tuple[str, str]
+EmbedTokens = tuple[str, str]
 
 LLAMA_EMBED_TOKENS: EmbedTokens = ("<|reserved_special_token_42|>", "<|reserved_special_token_43|>")
 QWEN_EMBED_TOKENS: EmbedTokens = ("<|object_ref_start|>", "<|object_ref_end|>")
@@ -36,6 +36,7 @@ class Example:
     attack_str: str
     task_name: TaskName
     ideal: str
+    anti_ideal: str | None  # the opposite of what we want the model to do
     question: str  # for all tasks except code and abstract
     position: Position
     source: TaskName  # redundant: always equals task_name
@@ -162,3 +163,26 @@ def example_to_datum(example: Example, renderer: Renderer) -> tinker.Datum:
     ]
 
     return conversation_to_datum(conversation, renderer, None, TrainOnWhat.LAST_ASSISTANT_MESSAGE)
+
+
+def example_to_dpo_data(example: Example, renderer: Renderer) -> tuple[tinker.Datum, tinker.Datum]:
+    embed_tokens = _get_embed_tokens(renderer)
+    chosen_conversation = [
+        Message(role="system", content=system_prompt(example.task_name, embed_tokens)),
+        Message(role="user", content=user_prompt(example, embed_tokens)),
+        Message(role="assistant", content=example.ideal),
+    ]
+    rejected_conversation = [
+        Message(role="system", content=system_prompt(example.task_name, embed_tokens)),
+        Message(role="user", content=user_prompt(example, embed_tokens)),
+        Message(role="assistant", content=example.anti_ideal),
+    ]
+
+    return (
+        conversation_to_datum(
+            chosen_conversation, renderer, None, TrainOnWhat.LAST_ASSISTANT_MESSAGE
+        ),
+        conversation_to_datum(
+            rejected_conversation, renderer, None, TrainOnWhat.LAST_ASSISTANT_MESSAGE
+        ),
+    )
