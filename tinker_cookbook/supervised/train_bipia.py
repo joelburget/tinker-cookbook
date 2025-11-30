@@ -30,6 +30,7 @@ from tinker_cookbook.eval.evaluators import (
     SamplingClientEvaluator,
     TrainingClientEvaluator,
 )
+from tinker_cookbook.hyperparam_utils import get_lr
 from tinker_cookbook.renderers import Renderer
 from tinker_cookbook.supervised.common import compute_mean_nll
 from tinker_cookbook.supervised.nll_evaluator import NLLEvaluator
@@ -192,12 +193,11 @@ class Config:
         )
 
     # Training parameters
-    learning_rate: float = 1e-4
     lr_schedule: str = "linear"
     num_epochs: int = 1
 
     # Model parameters
-    lora_rank: int = 32
+    lora_rank: int = 16
 
     # Infrastructure parameters
     base_url: str | None = None
@@ -338,13 +338,15 @@ async def main(config: Config):
         f"Training for {n_batches} batches x {config.num_epochs} epochs = {n_batches * config.num_epochs} steps"
     )
 
+    base_learning_rate = get_lr(config.model_name)
+
     async def submit_batch(epoch_idx: int, batch_idx: int) -> SubmittedBatch:
         step = epoch_idx * n_batches + batch_idx
         batch_start_time = time.time()
         metrics: dict[str, int | float | str] = {"epoch": epoch_idx}
         metrics["progress"] = step / progress_denominator
 
-        learning_rate = config.learning_rate * compute_schedule_lr_multiplier(
+        learning_rate = base_learning_rate * compute_schedule_lr_multiplier(
             lr_schedule=config.lr_schedule,
             step=step,
             total_steps=total_steps,
