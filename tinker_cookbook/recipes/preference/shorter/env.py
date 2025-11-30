@@ -1,7 +1,7 @@
 import chz
 from datasets import Dataset
 from tinker_cookbook.preference.preference_datasets import ComparisonDatasetBuilder
-from tinker_cookbook.preference.types import (
+from tinker_cookbook.preference.preference_types import (
     Comparison,
     LabeledComparison,
     PreferenceModel,

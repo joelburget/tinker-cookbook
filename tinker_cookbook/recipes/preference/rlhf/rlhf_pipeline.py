@@ -6,7 +6,7 @@ import chz
 from tinker_cookbook import checkpoint_utils, model_info
 from tinker_cookbook.preference.comparison_policy_evaluator import ComparisonEvaluator
 from tinker_cookbook.preference.preference_datasets import ChatDatasetBuilderFromComparisons
-from tinker_cookbook.preference.types import PreferenceModelBuilderFromChatRenderer
+from tinker_cookbook.preference.preference_types import PreferenceModelBuilderFromChatRenderer
 from tinker_cookbook.recipes.chat_sl.chat_datasets import NoRobotsBuilder
 from tinker_cookbook.recipes.preference.datasets import HHHComparisonBuilder
 from tinker_cookbook.renderers import TrainOnWhat

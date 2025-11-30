@@ -7,7 +7,7 @@ import datasets
 import pandas as pd
 from tinker_cookbook import renderers
 from tinker_cookbook.preference.preference_datasets import ComparisonDatasetBuilder
-from tinker_cookbook.preference.types import (
+from tinker_cookbook.preference.preference_types import (
     Comparison,
     LabeledComparison,
 )
