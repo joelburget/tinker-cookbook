@@ -174,7 +174,7 @@ class Config:
     log_path: str = chz.field(
         munger=lambda _, s: os.path.expanduser(s), default="./tinker-train-log"
     )
-    model_name: str = "Qwen/Qwen3-8B"  # try after it's working: "Qwen/Qwen3-30B-A3B-Instruct-2507"
+    model_name: str = "Qwen/Qwen3-30B-A3B-Instruct-2507"
     load_checkpoint_path: str | None = None
     db_path: Path = Path("./dataset.sqlite").resolve()
 
