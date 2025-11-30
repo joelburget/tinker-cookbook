@@ -379,12 +379,14 @@ def do_update(
 def main(config: Config):
     """Main training function that runs the complete DPO training process."""
     resume_info = checkpoint_utils.get_last_checkpoint(config.log_path)
-    if resume_info:
-        start_epoch = resume_info["epoch"]
-        start_batch = resume_info["batch"]
-    else:
-        start_epoch = 0
-        start_batch = 0
+    start_epoch = 0
+    start_batch = 0
+    # if resume_info:
+    #     start_epoch = resume_info["epoch"]
+    #     start_batch = resume_info["batch"]
+    # else:
+    #     start_epoch = 0
+    #     start_batch = 0
 
     # Setup
     ml_logger = ml_log.setup_logging(

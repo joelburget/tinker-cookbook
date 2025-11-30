@@ -287,12 +287,12 @@ async def main(config: Config):
     to read.
     """
     resume_info = checkpoint_utils.get_last_checkpoint(config.log_path)
-    if resume_info:
-        start_epoch = resume_info["epoch"]
-        start_batch = resume_info["batch"]
-    else:
-        start_epoch = 0
-        start_batch = 0
+    # if resume_info:
+    #     start_epoch = resume_info["epoch"]
+    #     start_batch = resume_info["batch"]
+    # else:
+    start_epoch = 0
+    start_batch = 0
     # (start_epoch, start_batch) now represent the next batch to execute if resuming.
 
     ml_logger = ml_log.setup_logging(
