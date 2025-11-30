@@ -232,6 +232,7 @@ def do_update(
     start_time = time.time()
     step = epoch_idx * n_batches + batch_idx
     metrics: dict[str, int | float | str] = {"epoch": epoch_idx}
+    print(f"Step {step} of {total_steps}")
 
     # Save checkpoint if needed
     if step % config.save_every == 0 and step > 0:
@@ -274,6 +275,8 @@ def do_update(
     # Split data into chosen and rejected pairs
     chosen_data = [datum for i, datum in enumerate(data) if i % 2 == 0]
     rejected_data = [datum for i, datum in enumerate(data) if i % 2 == 1]
+    print(f"{len(chosen_data)=}")
+    print(f"{len(rejected_data)=}")
 
     # Print example for first batch
     if step == 0:
@@ -358,7 +361,7 @@ def do_update(
         # Do forward-backward with custom DPO loss
         backward_result = training_client.forward_backward_custom(data, dpo_loss_fn).result()
         dpo_metrics = backward_result.metrics
-
+        print(f"{dpo_metrics=}")
         # Optimizer step
         training_client.optim_step(adam_params).result()
 
@@ -415,8 +418,11 @@ def main(config: Config):
         # Shuffle the dataset
         logger.info(msg=f"Starting epoch {epoch_idx}")
         dataset.set_epoch(seed=epoch_idx)
+        print(f"Starting epoch {epoch_idx}")
 
+        print(f"range({start_batch=} if {epoch_idx=} == {start_epoch=} else 0, {n_batches=})")
         for batch_idx in range(start_batch if epoch_idx == start_epoch else 0, n_batches):
+            print(f"Starting batch {batch_idx} of {n_batches}")
             do_update(
                 epoch_idx=epoch_idx,
                 batch_idx=batch_idx,
@@ -443,7 +449,9 @@ def main(config: Config):
             loop_state={"epoch": config.num_epochs, "batch": n_batches},
         )
     else:
-        logger.info("Training was already complete; nothing to do")
+        logger.info(
+            f"Training was already complete (epoch {start_epoch} >= {config.num_epochs}); nothing to do"
+        )
 
     # Cleanup
     ml_logger.close()
