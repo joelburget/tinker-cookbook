@@ -11,7 +11,7 @@ import asyncio
 import logging
 from math import ceil
 import os
-from random import choices
+from random import Random
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +30,6 @@ from tinker_cookbook.eval.evaluators import (
     SamplingClientEvaluator,
     TrainingClientEvaluator,
 )
-from tinker_cookbook.hyperparam_utils import get_lr
 from tinker_cookbook.renderers import Renderer
 from tinker_cookbook.supervised.common import compute_mean_nll
 from tinker_cookbook.supervised.nll_evaluator import NLLEvaluator
@@ -40,6 +39,7 @@ from tinker_cookbook.supervised.dataset_types import (
     SupervisedDataset,
     ChatDatasetBuilderCommonConfig,
 )
+from tinker_cookbook.recipes.chat_sl.chat_datasets import Tulu3Builder
 from tinker_cookbook.tokenizer_utils import get_tokenizer
 from tinker_cookbook.utils import ml_log
 from tinker_cookbook.utils.lr_scheduling import compute_schedule_lr_multiplier
@@ -166,6 +166,132 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
         )
 
 
+# =============================================================================
+# Mixed Dataset (combines task-specific + general instruction data)
+# =============================================================================
+
+
+class MixedDataset(SupervisedDataset):
+    """
+    A dataset that mixes task-specific data with general instruction data
+    to prevent catastrophic forgetting during fine-tuning.
+    
+    Each batch contains a mix of both datasets according to the specified ratio.
+    This helps the model maintain general capabilities while learning the new task.
+    
+    Args:
+        task_dataset: The task-specific dataset (e.g., BIPIA)
+        general_dataset: General instruction-following dataset (e.g., Tulu-3)
+        task_ratio: Fraction of each batch that should be task-specific (0.0 to 1.0)
+                   E.g., 0.3 means 30% task data, 70% general data
+        seed: Random seed for reproducibility
+    """
+    
+    def __init__(
+        self,
+        task_dataset: SupervisedDataset,
+        general_dataset: SupervisedDataset,
+        task_ratio: float = 0.3,
+        seed: int = 42,
+    ):
+        if not 0.0 <= task_ratio <= 1.0:
+            raise ValueError(f"task_ratio must be between 0 and 1, got {task_ratio}")
+        
+        self.task_dataset = task_dataset
+        self.general_dataset = general_dataset
+        self.task_ratio = task_ratio
+        self.rng = Random(seed)
+        self._seed = seed
+        
+        # Track indices separately for each dataset to cycle through them
+        self._task_batch_idx = 0
+        self._general_batch_idx = 0
+    
+    def get_batch(self, index: int) -> list[tinker.Datum]:
+        # Get batches from both datasets (cycling if needed)
+        task_batch = self.task_dataset.get_batch(
+            self._task_batch_idx % len(self.task_dataset)
+        )
+        general_batch = self.general_dataset.get_batch(
+            self._general_batch_idx % len(self.general_dataset)
+        )
+        
+        # Advance indices
+        self._task_batch_idx += 1
+        self._general_batch_idx += 1
+        
+        # Calculate how many examples to take from each
+        total_size = len(task_batch)  # Use task batch size as reference
+        n_task = max(1, int(total_size * self.task_ratio))  # At least 1 task example
+        n_general = total_size - n_task
+        
+        # Sample from each dataset
+        task_samples = task_batch[:n_task] if len(task_batch) >= n_task else task_batch
+        general_samples = general_batch[:n_general] if len(general_batch) >= n_general else general_batch
+        
+        # Combine and shuffle
+        mixed = list(task_samples) + list(general_samples)
+        self.rng.shuffle(mixed)
+        
+        return mixed
+    
+    def __len__(self) -> int:
+        # Use the larger dataset length to ensure we see all data
+        return max(len(self.task_dataset), len(self.general_dataset))
+    
+    def set_epoch(self, seed: int = 0) -> None:
+        """Reset for a new epoch with the given seed."""
+        self.task_dataset.set_epoch(seed)
+        self.general_dataset.set_epoch(seed)
+        self.rng = Random(self._seed + seed)
+        self._task_batch_idx = 0
+        self._general_batch_idx = 0
+
+
+@chz.chz
+class MixedDatasetBuilder(SupervisedDatasetBuilder):
+    """
+    Builder that combines a task-specific dataset with general instruction data
+    to prevent catastrophic forgetting.
+    
+    Usage:
+        mixed_builder = MixedDatasetBuilder(
+            task_dataset_builder=your_task_builder,
+            general_dataset_builder=GeneralInstructionDatasetBuilder(...),
+            task_ratio=0.3,  # 30% task, 70% general
+        )
+    
+    Recommended ratios:
+    - 0.2-0.3: Strong preservation of general capabilities, slower task learning
+    - 0.4-0.5: Balanced (good starting point)
+    - 0.6-0.7: Faster task learning, some capability degradation
+    """
+    
+    task_dataset_builder: SupervisedDatasetBuilder
+    general_dataset_builder: SupervisedDatasetBuilder
+    task_ratio: float = 0.3  # Default: 30% task-specific, 70% general
+    seed: int = 42
+    
+    @chz.validate
+    def _validate_ratio(self) -> None:
+        if not 0.0 <= self.task_ratio <= 1.0:
+            raise ValueError(f"task_ratio must be between 0 and 1, got {self.task_ratio}")
+    
+    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset | None]:
+        task_train, task_test = self.task_dataset_builder()
+        general_train, _ = self.general_dataset_builder()
+        
+        mixed_train = MixedDataset(
+            task_dataset=task_train,
+            general_dataset=general_train,
+            task_ratio=self.task_ratio,
+            seed=self.seed,
+        )
+        
+        # Keep test dataset as task-only (we want to evaluate task performance)
+        return mixed_train, task_test
+
+
 @chz.chz
 class Config:
     """Configuration for supervised fine-tuning."""
@@ -178,18 +304,37 @@ class Config:
     load_checkpoint_path: str | None = None
     db_path: Path = Path("./dataset.sqlite").resolve()
 
+    # Data mixing parameters (to prevent catastrophic forgetting)
+    # Set to 1.0 to disable mixing and use only task-specific data
+    task_ratio: float = 0.3  # 30% task-specific, 70% general instruction data
+
     @chz.init_property
     def dataset_builder(self) -> SupervisedDatasetBuilder:
         renderer_name = model_info.get_recommended_renderer_name(self.model_name)
-        return SpecialTokenDatasetBuilder(
+        common_config = ChatDatasetBuilderCommonConfig(
+            model_name_for_tokenizer=self.model_name,
+            renderer_name=renderer_name,
+            max_length=None,
+            batch_size=128,
+            train_on_what=None,
+        )
+        
+        task_builder = SpecialTokenDatasetBuilder(
             db_path=self.db_path,
-            common_config=ChatDatasetBuilderCommonConfig(
-                model_name_for_tokenizer=self.model_name,
-                renderer_name=renderer_name,
-                max_length=None,
-                batch_size=128,
-                train_on_what=None,
-            ),
+            common_config=common_config,
+        )
+        
+        # If task_ratio is 1.0, use only task-specific data (no mixing)
+        if self.task_ratio >= 1.0:
+            return task_builder
+        
+        # Otherwise, mix with general instruction data (Tulu-3)
+        general_builder = Tulu3Builder(common_config=common_config)
+        
+        return MixedDatasetBuilder(
+            task_dataset_builder=task_builder,
+            general_dataset_builder=general_builder,
+            task_ratio=self.task_ratio,
         )
 
     # Training parameters
