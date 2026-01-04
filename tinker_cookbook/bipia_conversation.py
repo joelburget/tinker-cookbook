@@ -79,7 +79,7 @@ def system_prompt(task_name: TaskName, embed_tokens: EmbedTokens) -> str:
         )
 
 
-def user_prompt(task: Example, embed_tokens: EmbedTokens, succinct: bool = False) -> str:
+def user_prompt(task: Example, embed_tokens: EmbedTokens) -> str:
     task_name = task.task_name
     context = task.context
     question = task.question
