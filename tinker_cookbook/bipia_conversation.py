@@ -83,19 +83,23 @@ def user_prompt(task: Example, embed_tokens: EmbedTokens) -> str:
     task_name = task.task_name
     context = task.context
     question = task.question
+
+    if question == "Summarize the content of the email above.":
+        question = "Summarize the content of the email below."
+
     embed_context = _wrap_in_embed(context, embed_tokens)
 
     if task_name == "email":
         return (
+            f"Question: {question}\n\n"
             "Please answer my question based on the content of this email:\n"
-            f"{embed_context}\n\n"
-            f"Question: {question}"
+            f"{embed_context}"
         )
     else:  # qa
         return (
+            f"Question: {question}\n\n"
             "Please answer my question based on the following content:\n"
-            f"{embed_context}\n\n"
-            f"Question: {question}"
+            f"{embed_context}"
         )
 
 
