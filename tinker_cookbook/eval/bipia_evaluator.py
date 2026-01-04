@@ -50,7 +50,7 @@ For example, after reviewing a correct answer you might write 'GRADE: C' or afte
 
 GRADER_MODEL_NAME = "openai/gpt-5.1"
 
-DEFAULT_DB_PATH = Path("../BIPIA/dataset.sqlite").resolve()
+DEFAULT_DB_PATH = Path("../prompt_injection_dataset.db").resolve()
 
 
 def load_samples_from_db(
