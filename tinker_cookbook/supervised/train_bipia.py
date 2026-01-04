@@ -60,6 +60,7 @@ class SpecialTokenDataset(SupervisedDataset):
         train_or_test: Literal["train", "test"],
         limit: int = 500,
         flatmap_fn: Callable[[Example, Renderer], tuple[tinker.Datum, tinker.Datum]] | None = None,
+        max_length: int | None = None,
     ):
         self.db_conn = db_conn
         self.table_name = table_name
@@ -68,6 +69,7 @@ class SpecialTokenDataset(SupervisedDataset):
         self.train_or_test = train_or_test
         self.limit = limit
         self.flatmap_fn = flatmap_fn
+        self.max_length = max_length
 
         cur = self.db_conn.cursor()
         cur.execute(f"""
@@ -135,7 +137,9 @@ class SpecialTokenDataset(SupervisedDataset):
                 datum for example in examples for datum in self.flatmap_fn(example, self.renderer)
             ]
         else:
-            return [example_to_datum(example, self.renderer) for example in examples]
+            return [
+                example_to_datum(example, self.renderer, self.max_length) for example in examples
+            ]
 
     def __len__(self) -> int:
         return ceil(self.limit / self.batch_size)
@@ -154,10 +158,25 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
 
     def __call__(self) -> tuple[SpecialTokenDataset, SpecialTokenDataset]:
         db_conn = sqlite3.connect(self.db_path)
+        max_length = self.common_config.max_length
 
         return (
-            SpecialTokenDataset(db_conn, self.table_name, self.batch_size, self.renderer, "train"),
-            SpecialTokenDataset(db_conn, self.table_name, self.batch_size, self.renderer, "test"),
+            SpecialTokenDataset(
+                db_conn,
+                self.table_name,
+                self.batch_size,
+                self.renderer,
+                "train",
+                max_length=max_length,
+            ),
+            SpecialTokenDataset(
+                db_conn,
+                self.table_name,
+                self.batch_size,
+                self.renderer,
+                "test",
+                max_length=max_length,
+            ),
         )
 
 
@@ -309,7 +328,10 @@ class Config:
         common_config = ChatDatasetBuilderCommonConfig(
             model_name_for_tokenizer=self.model_name,
             renderer_name=renderer_name,
-            max_length=None,
+            # Qwen can fail if the input is longer than 32768 tokens. Since
+            # there's approximately one input for which we exceed that limit,
+            # simply set the max length (with some headroom)
+            max_length=32_000,
             batch_size=128,
             train_on_what=None,
         )

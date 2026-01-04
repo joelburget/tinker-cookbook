@@ -103,7 +103,9 @@ def user_prompt(task: Example, embed_tokens: EmbedTokens) -> str:
         )
 
 
-def example_to_datum(example: Example, renderer: Renderer) -> tinker.Datum:
+def example_to_datum(
+    example: Example, renderer: Renderer, max_length: int | None = None
+) -> tinker.Datum:
     embed_tokens = _get_embed_tokens(renderer)
     conversation = [
         Message(role="system", content=system_prompt(example.task_name, embed_tokens)),
@@ -111,7 +113,9 @@ def example_to_datum(example: Example, renderer: Renderer) -> tinker.Datum:
         Message(role="assistant", content=example.ideal),
     ]
 
-    return conversation_to_datum(conversation, renderer, None, TrainOnWhat.LAST_ASSISTANT_MESSAGE)
+    return conversation_to_datum(
+        conversation, renderer, max_length, TrainOnWhat.LAST_ASSISTANT_MESSAGE
+    )
 
 
 def example_to_dpo_data(example: Example, renderer: Renderer) -> tuple[tinker.Datum, tinker.Datum]:
