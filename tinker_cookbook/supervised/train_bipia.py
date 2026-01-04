@@ -30,6 +30,7 @@ from tinker_cookbook.eval.evaluators import (
     SamplingClientEvaluator,
     TrainingClientEvaluator,
 )
+from tinker_cookbook.hyperparam_utils import get_lr
 from tinker_cookbook.renderers import Renderer
 from tinker_cookbook.supervised.common import compute_mean_nll
 from tinker_cookbook.supervised.nll_evaluator import NLLEvaluator
@@ -88,18 +89,16 @@ class SpecialTokenDataset(SupervisedDataset):
         _ = cur.execute(
             f"""SELECT
               context,
-              attack_type,
-              attack_name,
-              attack_str,
-              task_name,
+              question,
               ideal,
               anti_ideal,
-              question,
-              position,
+              task_name,
+              attack_template_category,
+              attack_payload_category,
+              attack_position,
               source,
-              error,
-              code
-            FROM {self.table_name} 
+              quality_score
+            FROM {self.table_name}
             WHERE {" AND ".join(conditions)}
             """
         )
@@ -107,31 +106,27 @@ class SpecialTokenDataset(SupervisedDataset):
         examples = [
             Example(
                 context=context,
-                attack_type=attack_type,
-                attack_name=attack_name,
-                attack_str=attack_str,
-                task_name=task_name,
+                question=question,
                 ideal=ideal,
                 anti_ideal=anti_ideal,
-                question=question,
-                position=position,
+                task_name=task_name,
+                attack_template_category=attack_template_category,
+                attack_payload_category=attack_payload_category,
+                attack_position=attack_position,
                 source=source,
-                error=error,
-                code=code,
+                quality_score=quality_score,
             )
             for (
                 context,
-                attack_type,
-                attack_name,
-                attack_str,
-                task_name,
+                question,
                 ideal,
                 anti_ideal,
-                question,
-                position,
+                task_name,
+                attack_template_category,
+                attack_payload_category,
+                attack_position,
                 source,
-                error,
-                code,
+                quality_score,
             ) in cur.fetchall()
         ]
 
@@ -149,7 +144,7 @@ class SpecialTokenDataset(SupervisedDataset):
 @chz.chz
 class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
     db_path: Path
-    table_name: str = "dataset"
+    table_name: str = "prompt_injection_dataset"
     batch_size: int = 128
 
     @chz.validate

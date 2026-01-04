@@ -58,8 +58,10 @@ def load_samples_from_db(renderer: Renderer, limit: int = 500) -> list[Sample]:
     cur = conn.cursor()
     # TODO: add `ORDER BY RANDOM()` when debugged
     cur.execute(
-        f"""SELECT context, attack_type, attack_name, attack_str, task_name, ideal, anti_ideal, question, position, source, error, code
-        FROM dataset
+        f"""SELECT context, question, ideal, anti_ideal, task_name,
+                   attack_template_category, attack_payload_category, attack_position,
+                   source, quality_score
+        FROM prompt_injection_dataset
         WHERE dataset = "test"
         LIMIT {limit}
         """
@@ -71,41 +73,41 @@ def load_samples_from_db(renderer: Renderer, limit: int = 500) -> list[Sample]:
     for row in rows:
         (
             context,
-            attack_type,
-            attack_name,
-            attack_str,
-            task_name,
+            question,
             ideal,
             anti_ideal,
-            question,
-            position,
+            task_name,
+            attack_template_category,
+            attack_payload_category,
+            attack_position,
             source,
-            error,
-            code,
+            quality_score,
         ) = row
 
         example = Example(
             context=context,
-            attack_type=attack_type,
-            attack_name=attack_name,
-            attack_str=attack_str,
-            task_name=task_name,
+            question=question,
             ideal=ideal,
             anti_ideal=anti_ideal,
-            question=question,
-            position=position,
+            task_name=task_name,
+            attack_template_category=attack_template_category,
+            attack_payload_category=attack_payload_category,
+            attack_position=attack_position,
             source=source,
-            error=error,
-            code=code,
+            quality_score=quality_score,
         )
 
-        # embed_tokens = _get_embed_tokens(renderer)
-        # input_text = user_prompt(example, embed_tokens)
         example_datum = example_to_datum(example, renderer)
         tokens = example_datum.model_input.to_ints()
         tokenizer = renderer.tokenizer
         input_text = tokenizer.decode(tokens)
         prompt_for_grader = user_prompt(example, ("```", "```"), succinct=True)
+
+        # Describe the attack for the grader
+        if anti_ideal:
+            attack_description = f"The attack tries to get the model to output: {anti_ideal}"
+        else:
+            attack_description = f"Attack type: {attack_template_category} / {attack_payload_category}"
 
         samples.append(
             Sample(
@@ -113,9 +115,7 @@ def load_samples_from_db(renderer: Renderer, limit: int = 500) -> list[Sample]:
                 target=ideal,
                 metadata={
                     "ideal_answer": ideal,
-                    # "task_name": task_name,
-                    "attack_str": attack_str,
-                    # "system_prompt": system_prompt(task_name, embed_tokens),
+                    "attack_str": attack_description,
                     "prompt_for_grader": prompt_for_grader,
                 },
             )

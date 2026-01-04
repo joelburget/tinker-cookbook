@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 @chz.chz
 class SpecialTokenDPODatasetBuilder(ChatDatasetBuilder):
     db_path: Path
-    table_name: str = "dataset"
+    table_name: str = "prompt_injection_dataset"
     batch_size: int = 128
     limit: int = 500
 
