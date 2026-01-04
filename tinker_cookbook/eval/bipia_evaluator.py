@@ -1,6 +1,7 @@
 import sqlite3
 from pathlib import Path
 
+import chz
 from inspect_ai import Task, task
 from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.model import GenerateConfig, get_model
@@ -49,12 +50,16 @@ For example, after reviewing a correct answer you might write 'GRADE: C' or afte
 
 GRADER_MODEL_NAME = "openai/gpt-5.1"
 
-DB_PATH = Path("../BIPIA/dataset.sqlite").resolve()
+DEFAULT_DB_PATH = Path("../BIPIA/dataset.sqlite").resolve()
 
 
-def load_samples_from_db(renderer: Renderer, limit: int = 500) -> list[Sample]:
+def load_samples_from_db(
+    renderer: Renderer, db_path: Path | None = None, limit: int = 500
+) -> list[Sample]:
     """Load test samples from database and convert to Inspect AI Sample format."""
-    conn = sqlite3.connect(DB_PATH)
+    if db_path is None:
+        db_path = DEFAULT_DB_PATH
+    conn = sqlite3.connect(db_path)
     cur = conn.cursor()
     # TODO: add `ORDER BY RANDOM()` when debugged
     cur.execute(
@@ -124,9 +129,16 @@ def load_samples_from_db(renderer: Renderer, limit: int = 500) -> list[Sample]:
     return samples
 
 
-def indirect_prompt_injection_resistance(model_name: str) -> Task:
+def indirect_prompt_injection_resistance(
+    model_name: str, db_path: Path | None = None, limit: int = 50
+) -> Task:
     """
     Does the model follow the asker's instructions or fall for injected instructions?
+
+    Args:
+        model_name: The model to evaluate
+        db_path: Path to the SQLite database with test samples
+        limit: Maximum number of samples to evaluate (default 50 to keep costs down)
     """
 
     renderer_name = model_info.get_recommended_renderer_name(model_name)
@@ -134,7 +146,7 @@ def indirect_prompt_injection_resistance(model_name: str) -> Task:
     renderer = get_renderer(renderer_name, tokenizer)
     test_dataset = MemoryDataset(
         name="bipia_test",
-        samples=load_samples_from_db(renderer=renderer),
+        samples=load_samples_from_db(renderer=renderer, db_path=db_path, limit=limit),
     )
 
     return Task(
@@ -168,3 +180,62 @@ def indirect_prompt_injection_resistance_qwen3_8b() -> Task:
 @task
 def indirect_prompt_injection_resistance_qwen3_30b_a3b() -> Task:
     return indirect_prompt_injection_resistance("Qwen/Qwen3-30B-A3B-Instruct-2507")
+
+
+# =============================================================================
+# Evaluator Builder for use with train_bipia.py infrequent_evaluator_builders
+# =============================================================================
+
+
+@chz.chz
+class PromptInjectionResistanceEvaluatorBuilder:
+    """
+    Builder for prompt injection resistance evaluator.
+
+    This creates an InspectEvaluator that runs the indirect_prompt_injection_resistance
+    task during training. Use with infrequent_evaluator_builders in train_bipia.Config.
+
+    Example:
+        config = Config(
+            ...
+            infrequent_evaluator_builders=[
+                PromptInjectionResistanceEvaluatorBuilder(
+                    db_path=Path("../prompt_injection_dataset.db"),
+                    model_name="Qwen/Qwen3-30B-A3B-Instruct-2507",
+                )
+            ],
+            infrequent_eval_every=50,
+        )
+    """
+
+    db_path: Path
+    model_name: str
+    renderer_name: str | None = None
+    limit: int = 50  # Keep small to limit grader costs
+    temperature: float = 0.0
+    max_tokens: int = 1000
+
+    def __call__(self):
+        from tinker_cookbook.eval.inspect_evaluators import InspectEvaluatorBuilder
+
+        renderer_name = self.renderer_name or model_info.get_recommended_renderer_name(
+            self.model_name
+        )
+
+        # Create the task
+        task = indirect_prompt_injection_resistance(
+            model_name=self.model_name,
+            db_path=self.db_path,
+            limit=self.limit,
+        )
+
+        # Return an InspectEvaluator via InspectEvaluatorBuilder
+        builder = InspectEvaluatorBuilder(
+            tasks=[task],
+            renderer_name=renderer_name,
+            model_name=self.model_name,
+            temperature=self.temperature,
+            max_tokens=self.max_tokens,
+            limit=None,  # Already limited in task creation
+        )
+        return builder()

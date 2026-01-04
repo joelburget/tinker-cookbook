@@ -335,6 +335,7 @@ class Config:
     # Training parameters
     lr_schedule: str = "linear"
     num_epochs: int = 1
+    max_batches: int | None = None  # Limit total batches per epoch (None = no limit)
 
     # Model parameters
     lora_rank: int = 16
@@ -377,6 +378,7 @@ async def run_evals(
     evaluators: list[Evaluator],
     training_client: tinker.TrainingClient,
     step: int,
+    timeout_seconds: float = 60.0,
 ) -> dict[str, float]:
     """Evaluate the current model weights and prefix results with ``test/``.
 
@@ -387,26 +389,40 @@ async def run_evals(
     `save_weights_and_get_sampling_client_async` to ensure their work uses a fixed
     checkpoint. Returned metrics are prefixed with ``test/`` so they can be logged next
     to the same-step training metrics.
+
+    Each evaluator is given `timeout_seconds` to complete. If it times out, a warning is
+    logged and that evaluator's metrics are skipped.
     """
     metrics = {}
     sampling_client = None
 
     for evaluator in evaluators:
-        if isinstance(evaluator, TrainingClientEvaluator):
-            eval_metrics = await evaluator(training_client)
-        elif isinstance(evaluator, SamplingClientEvaluator):
-            # Create sampling client lazily, only when needed
-            if sampling_client is None:
-                # Snapshot the current pre-step weights and create a new sampling client.
-                sampling_client = await training_client.save_weights_and_get_sampling_client_async(
-                    f"evals_step_{step}"
+        try:
+            if isinstance(evaluator, TrainingClientEvaluator):
+                eval_metrics = await asyncio.wait_for(
+                    evaluator(training_client),
+                    timeout=timeout_seconds,
                 )
-            eval_metrics = await evaluator(sampling_client)
-        else:
-            raise ValueError(f"Unknown evaluator type: {type(evaluator)}")
+            elif isinstance(evaluator, SamplingClientEvaluator):
+                # Create sampling client lazily, only when needed
+                if sampling_client is None:
+                    # Snapshot the current pre-step weights and create a new sampling client.
+                    sampling_client = await training_client.save_weights_and_get_sampling_client_async(
+                        f"evals_step_{step}"
+                    )
+                eval_metrics = await asyncio.wait_for(
+                    evaluator(sampling_client),
+                    timeout=timeout_seconds,
+                )
+            else:
+                raise ValueError(f"Unknown evaluator type: {type(evaluator)}")
 
-        # Add test/ prefix to all metrics
-        metrics.update({f"test/{k}": v for k, v in eval_metrics.items()})
+            # Add test/ prefix to all metrics
+            metrics.update({f"test/{k}": v for k, v in eval_metrics.items()})
+        except asyncio.TimeoutError:
+            logger.warning(
+                f"Evaluator {type(evaluator).__name__} timed out after {timeout_seconds}s at step {step}, skipping"
+            )
 
     return metrics
 
@@ -465,6 +481,8 @@ async def main(config: Config):
 
     dataset, maybe_test_dataset = config.dataset_builder()
     n_batches = len(dataset)
+    if config.max_batches is not None:
+        n_batches = min(n_batches, config.max_batches)
     total_steps = n_batches * config.num_epochs
     progress_denominator = total_steps if total_steps > 0 else 1
     tokenizer = get_tokenizer(config.model_name)
@@ -476,6 +494,7 @@ async def main(config: Config):
     infrequent_evaluators = [evaluator() for evaluator in config.infrequent_evaluator_builders]
     logger.info(
         f"Training for {n_batches} batches x {config.num_epochs} epochs = {n_batches * config.num_epochs} steps"
+        + (f" (limited from {len(dataset)} batches)" if config.max_batches is not None else "")
     )
 
     base_learning_rate = get_lr(config.model_name)
