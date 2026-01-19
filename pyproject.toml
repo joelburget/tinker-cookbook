@@ -9,21 +9,29 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "chz",
+    "cloudpickle",
     "datasets",
     "numpy",
+    "pillow",
     "rich",
     "termcolor",
-    "tinker>=0.3.0",
+    "tinker>=0.6.1",
     "torch",
-    "transformers",
+    "torchvision",
+    # <4.57: mistral regex bug makes API calls even with local_files_only=True (fixed in PR #42743)
+    "transformers>=4.45.0,<4.57.0",
     "blobfile",
     "inspect-ai",
     "anyio",
     "pylatexenc",
     "sympy",
-    "textarena",
+    "textarena>=0.7.4",
     "math-verify",
     "scipy",
+    "pytest>=9.0.2",
+    "tiktoken>=0.12.0", # Required for Kimi tokenizer
+    "tqdm",
+    "modal",
 ]
 
 [project.urls]
@@ -53,8 +61,15 @@ trackio = [
     "trackio<1.0.0",
 ]
 verifiers = [
-    "verifiers",
+    "verifiers>=0.1.9,<0.1.10",
     "openai",
+]
+all = [
+    "tinker_cookbook[vector-search]",
+    "tinker_cookbook[wandb]",
+    "tinker_cookbook[neptune-scale]",
+    "tinker_cookbook[trackio]",
+    "tinker_cookbook[verifiers]",
 ]
 
 [build-system]

@@ -13,6 +13,7 @@ from typing import Any, cast
 import chz
 import tinker
 import torch
+import torch.nn.functional as F
 from tinker_cookbook import checkpoint_utils, model_info
 from tinker_cookbook.bipia_conversation import example_to_dpo_data
 from tinker_cookbook.eval.evaluators import Evaluator, EvaluatorBuilder
@@ -26,7 +27,7 @@ from tinker_cookbook.supervised.dataset_types import (
 from tinker_cookbook.tokenizer_utils import Tokenizer, get_tokenizer
 from tinker_cookbook.utils import ml_log
 from tinker_cookbook.utils.format_colorized import format_colorized
-from tinker_cookbook.utils.lr_scheduling import compute_schedule_lr_multiplier
+from tinker_cookbook.utils.lr_scheduling import compute_schedule_lr_multiplier, LRSchedule
 from tinker_cookbook.utils.misc_utils import timed
 
 logger = logging.getLogger(__name__)
@@ -98,7 +99,7 @@ class Config:
 
     # Training parameters
     learning_rate: float = 1e-5
-    lr_schedule: str = "linear"
+    lr_schedule: LRSchedule = "linear"
     num_epochs: int = 1
     dpo_beta: float = 0.1
 
@@ -109,7 +110,7 @@ class Config:
     num_replicas: int = 8
     base_url: str | None = None
 
-    # Checkpointing and evaluation
+    # Checkpointing and evaluation (0 = disabled for *_every fields)
     evaluator_builders: list[EvaluatorBuilder] = chz.field(default_factory=list)
     infrequent_evaluator_builders: list[EvaluatorBuilder] = chz.field(default_factory=list)
     save_every: int = 20
@@ -152,14 +153,15 @@ def create_dpo_clients(
         base_model=config.model_name, rank=config.lora_rank
     )
 
-    # Load state first to get the SFT checkpoint path for the reference client
-    load_state_path: str | None = (
-        resume_info["state_path"] if resume_info else config.load_checkpoint_path
-    )
-    if load_state_path:
-        # Load state into the training client
-        training_client.load_state(load_state_path).result()
-        logger.info(f"Loaded weights from {load_state_path}")
+    # Load state - differentiate between resuming DPO training vs starting fresh from SFT
+    if resume_info:
+        # Resuming interrupted DPO training - load optimizer state for proper continuation
+        training_client.load_state_with_optimizer(resume_info["state_path"]).result()
+        logger.info(f"Resumed DPO training from {resume_info['state_path']}")
+    elif config.load_checkpoint_path:
+        # Starting fresh DPO from SFT checkpoint - load weights only (fresh optimizer)
+        training_client.load_state(config.load_checkpoint_path).result()
+        logger.info(f"Loaded weights from {config.load_checkpoint_path}")
     # Create a sampling client for the reference model from the training client
     reference_client = training_client.save_weights_and_get_sampling_client("reference")
     return training_client, reference_client
@@ -193,14 +195,14 @@ def compute_dpo_loss(
     )
 
     # Compute DPO loss
-    losses = -torch.log(torch.sigmoid(dpo_beta * (chosen_log_ratio - rejected_log_ratio)))
+    losses = -F.logsigmoid(dpo_beta * (chosen_log_ratio - rejected_log_ratio))
     loss = losses.mean()
 
     # Compute metrics
     accuracy = (chosen_log_ratio > rejected_log_ratio).float().mean().item()
     chosen_rewards = dpo_beta * chosen_log_ratio
     rejected_rewards = dpo_beta * rejected_log_ratio
-    margin = dpo_beta * (chosen_rewards - rejected_rewards).mean().item()
+    margin = (chosen_rewards - rejected_rewards).mean().item()
 
     metrics = {
         "dpo_loss": loss.item(),
@@ -235,7 +237,7 @@ def do_update(
     print(f"Step {step} of {total_steps}")
 
     # Save checkpoint if needed
-    if step % config.save_every == 0 and step > 0:
+    if config.save_every > 0 and step % config.save_every == 0 and step > 0:
         with timed("save_checkpoint", metrics):
             save_result = checkpoint_utils.save_checkpoint(
                 training_client=training_client,
@@ -285,7 +287,7 @@ def do_update(
             print_example(rejected_data[i], tokenizer, "Rejected")
 
     with timed("get_ref_logprobs", metrics):
-        # Get reference log probabilities using synchronous compute_logprobs
+        # Get reference log probabilities
         # Need to reconstruct full sequences for the sampling client
         full_sequences = []
         for datum in data:

@@ -16,6 +16,7 @@ from tinker_cookbook.supervised.dataset_types import (
     ChatDatasetBuilder,
     ChatDatasetBuilderCommonConfig,
 )
+from tinker_cookbook.utils.lr_scheduling import LRSchedule
 
 
 @chz.chz
@@ -28,7 +29,7 @@ class CLIConfig:
 
     # Training parameters
     learning_rate: float = 1e-4
-    lr_schedule: str = "linear"
+    lr_schedule: LRSchedule = "linear"
     num_epochs: int = 1
 
     # Model parameters

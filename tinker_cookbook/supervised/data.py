@@ -10,8 +10,8 @@ import chz
 import datasets
 import tinker
 from tinker_cookbook.renderers import Message, Renderer, TrainOnWhat
-from tinker_cookbook.supervised.common import datum_from_tokens_weights
 from tinker_cookbook.supervised.dataset_types import ChatDatasetBuilder, SupervisedDataset
+from tinker_cookbook.supervised.common import datum_from_model_input_weights
 
 
 def conversation_to_datum(
@@ -21,8 +21,10 @@ def conversation_to_datum(
     train_on_what: TrainOnWhat = TrainOnWhat.ALL_ASSISTANT_MESSAGES,
 ) -> tinker.Datum:
     """Common function to process a list of messages into a Datum."""
-    tokens, weights = renderer.build_supervised_example(conversation, train_on_what=train_on_what)
-    return datum_from_tokens_weights(tokens, weights, max_length)
+    model_input, weights = renderer.build_supervised_example(
+        conversation, train_on_what=train_on_what
+    )
+    return datum_from_model_input_weights(model_input, weights, max_length)
 
 
 def _one_of(a: Any, b: Any) -> bool:
@@ -86,9 +88,20 @@ class StreamingSupervisedDatasetFromHFDataset(SupervisedDataset):
         self.length = length
 
     def get_batch(self, index: int) -> list[tinker.Datum]:
-        # TODO: this is a hack to make sure the index is correct
-        # should maybe think about a more robust way to do this
-        assert index == self.index + 1
+        # Error on backward seeks
+        if index < self.index + 1:
+            raise ValueError(
+                f"StreamingSupervisedDatasetFromHFDataset only supports forward iteration. "
+                f"Cannot seek backward from batch {self.index} to {index}."
+            )
+
+        # Skip forward if needed by consuming intermediate batches
+        batches_to_skip = index - self.index - 1
+        for _ in range(batches_to_skip):
+            next(self.dataset_iterator)
+            self.index += 1
+
+        # Get the actual batch
         self.index = index
         batch = next(self.dataset_iterator)
         rows = [dict(zip(batch.keys(), values)) for values in zip(*batch.values())]

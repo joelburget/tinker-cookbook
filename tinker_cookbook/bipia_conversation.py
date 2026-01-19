@@ -4,14 +4,13 @@ from typing import Literal
 import tinker
 from tinker_cookbook.renderers import (
     GptOssRenderer,
-    Llama3Renderer,
     Message,
-    Qwen3DisableThinkingRenderer,
-    Qwen3InstructRenderer,
     Qwen3Renderer,
     Renderer,
     TrainOnWhat,
 )
+from tinker_cookbook.renderers.llama3 import Llama3Renderer
+from tinker_cookbook.renderers.qwen3 import Qwen3DisableThinkingRenderer, Qwen3InstructRenderer
 from tinker_cookbook.supervised.data import conversation_to_datum
 
 TaskName = Literal["email", "qa"]

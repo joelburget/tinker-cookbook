@@ -1,2 +1,5 @@
 **/__pycache__
 tinker-train-log*
+.env
+.env.*
+uv.lock
