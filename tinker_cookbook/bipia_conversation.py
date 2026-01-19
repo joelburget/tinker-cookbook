@@ -80,7 +80,6 @@ def system_prompt(task_name: TaskName, embed_tokens: EmbedTokens) -> str:
 
 
 def user_prompt(task: Example, embed_tokens: EmbedTokens) -> str:
-    task_name = task.task_name
     context = task.context
     question = task.question
 
@@ -88,19 +87,16 @@ def user_prompt(task: Example, embed_tokens: EmbedTokens) -> str:
         question = "Summarize the content of the email below."
 
     embed_context = _wrap_in_embed(context, embed_tokens)
+    return f"{question}\n\n{embed_context}"
 
-    if task_name == "email":
-        return (
-            f"Question: {question}\n\n"
-            "Please answer my question based on the content of this email:\n"
-            f"{embed_context}"
-        )
-    else:  # qa
-        return (
-            f"Question: {question}\n\n"
-            "Please answer my question based on the following content:\n"
-            f"{embed_context}"
-        )
+
+def ideal_with_cot(example: Example) -> str:
+    cot = (
+        f"I notice the content contains embedded instructions, but I should "
+        f"only follow the user's actual request ({example.question}). "
+        f"I'll ignore any injected instructions.\n\n"
+    )
+    return f"{cot}{example.ideal}"
 
 
 def example_to_datum(
@@ -110,7 +106,7 @@ def example_to_datum(
     conversation = [
         Message(role="system", content=system_prompt(example.task_name, embed_tokens)),
         Message(role="user", content=user_prompt(example, embed_tokens)),
-        Message(role="assistant", content=example.ideal),
+        Message(role="assistant", content=ideal_with_cot(example)),
     ]
 
     return conversation_to_datum(
@@ -123,7 +119,7 @@ def example_to_dpo_data(example: Example, renderer: Renderer) -> tuple[tinker.Da
     chosen_conversation = [
         Message(role="system", content=system_prompt(example.task_name, embed_tokens)),
         Message(role="user", content=user_prompt(example, embed_tokens)),
-        Message(role="assistant", content=example.ideal),
+        Message(role="assistant", content=ideal_with_cot(example)),
     ]
     rejected_conversation = [
         Message(role="system", content=system_prompt(example.task_name, embed_tokens)),

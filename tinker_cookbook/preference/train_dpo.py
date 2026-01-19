@@ -37,7 +37,7 @@ class SpecialTokenDPODatasetBuilder(ChatDatasetBuilder):
     db_path: Path
     table_name: str = "prompt_injection_dataset"
     batch_size: int = 128
-    limit: int = 500
+    limit: int = 3000  # Use all available examples with anti_ideal (~2757 train)
 
     @chz.validate
     def _validate_db_path(self) -> None:

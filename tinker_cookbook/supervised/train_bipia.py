@@ -40,7 +40,11 @@ from tinker_cookbook.supervised.dataset_types import (
     SupervisedDataset,
     ChatDatasetBuilderCommonConfig,
 )
-from tinker_cookbook.recipes.chat_sl.chat_datasets import Tulu3Builder
+from tinker_cookbook.recipes.chat_sl.chat_datasets import (
+    GSM8KBuilder,
+    MMLUBuilder,
+    Tulu3Builder,
+)
 from tinker_cookbook.tokenizer_utils import get_tokenizer
 from tinker_cookbook.utils import ml_log
 from tinker_cookbook.utils.lr_scheduling import compute_schedule_lr_multiplier
@@ -185,6 +189,63 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
 # =============================================================================
 
 
+class MultiMixedDataset(SupervisedDataset):
+    """
+    A dataset that mixes multiple datasets with configurable ratios.
+    Useful for combining task-specific data with multiple capability-preserving datasets.
+
+    Args:
+        datasets_with_ratios: List of (dataset, ratio) tuples. Ratios should sum to 1.0.
+        seed: Random seed for reproducibility
+    """
+
+    def __init__(
+        self,
+        datasets_with_ratios: list[tuple[SupervisedDataset, float]],
+        seed: int = 42,
+    ):
+        total_ratio = sum(ratio for _, ratio in datasets_with_ratios)
+        if not (0.99 <= total_ratio <= 1.01):  # Allow small floating point error
+            raise ValueError(f"Ratios must sum to 1.0, got {total_ratio}")
+
+        self.datasets_with_ratios = datasets_with_ratios
+        self.rng = Random(seed)
+        self._seed = seed
+
+        # Track batch indices for each dataset
+        self._batch_indices = [0] * len(datasets_with_ratios)
+
+    def get_batch(self, index: int) -> list[tinker.Datum]:
+        mixed = []
+
+        # Get the reference batch size from the first dataset
+        first_batch = self.datasets_with_ratios[0][0].get_batch(
+            self._batch_indices[0] % len(self.datasets_with_ratios[0][0])
+        )
+        total_size = len(first_batch)
+
+        for i, (dataset, ratio) in enumerate(self.datasets_with_ratios):
+            batch = dataset.get_batch(self._batch_indices[i] % len(dataset))
+            self._batch_indices[i] += 1
+
+            # Calculate how many examples to take from this dataset
+            n_samples = max(1, int(total_size * ratio)) if ratio > 0 else 0
+            samples = batch[:n_samples] if len(batch) >= n_samples else batch
+            mixed.extend(samples)
+
+        self.rng.shuffle(mixed)
+        return mixed
+
+    def __len__(self) -> int:
+        return max(len(ds) for ds, _ in self.datasets_with_ratios)
+
+    def set_epoch(self, seed: int = 0) -> None:
+        for ds, _ in self.datasets_with_ratios:
+            ds.set_epoch(seed)
+        self.rng = Random(self._seed + seed)
+        self._batch_indices = [0] * len(self.datasets_with_ratios)
+
+
 class MixedDataset(SupervisedDataset):
     """
     A dataset that mixes task-specific data with general instruction data
@@ -262,6 +323,17 @@ class MixedDataset(SupervisedDataset):
         self._general_batch_idx = 0
 
 
+class _MultiMixedDatasetBuilderHelper:
+    """Helper class to wrap pre-built datasets as a callable builder."""
+
+    def __init__(self, train_ds: SupervisedDataset, test_ds: SupervisedDataset):
+        self._train = train_ds
+        self._test = test_ds
+
+    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset | None]:
+        return self._train, self._test
+
+
 @chz.chz
 class MixedDatasetBuilder(SupervisedDatasetBuilder):
     """
@@ -319,8 +391,11 @@ class Config:
     db_path: Path = Path("./dataset.sqlite").resolve()
 
     # Data mixing parameters (to prevent catastrophic forgetting)
-    # Set to 1.0 to disable mixing and use only task-specific data
-    task_ratio: float = 0.25  # 25% task-specific, 75% general instruction data
+    # Ratios should sum to 1.0. Set task_ratio to 1.0 to disable mixing.
+    task_ratio: float = 0.25  # Prompt injection task data
+    tulu_ratio: float = 0.55  # General instruction following (Tulu-3)
+    gsm8k_ratio: float = 0.10  # Math reasoning (GSM8K)
+    mmlu_ratio: float = 0.10  # Factual knowledge (MMLU)
 
     @chz.init_property
     def dataset_builder(self) -> SupervisedDatasetBuilder:
@@ -345,14 +420,33 @@ class Config:
         if self.task_ratio >= 1.0:
             return task_builder
 
-        # Otherwise, mix with general instruction data (Tulu-3)
-        general_builder = Tulu3Builder(common_config=common_config)
+        # Build list of datasets with their ratios
+        task_train, task_test = task_builder()
 
-        return MixedDatasetBuilder(
-            task_dataset_builder=task_builder,
-            general_dataset_builder=general_builder,
-            task_ratio=self.task_ratio,
-        )
+        datasets_with_ratios: list[tuple[SupervisedDataset, float]] = [
+            (task_train, self.task_ratio),
+        ]
+
+        if self.tulu_ratio > 0:
+            tulu_train, _ = Tulu3Builder(common_config=common_config)()
+            datasets_with_ratios.append((tulu_train, self.tulu_ratio))
+
+        if self.gsm8k_ratio > 0:
+            gsm8k_train, _ = GSM8KBuilder(common_config=common_config)()
+            datasets_with_ratios.append((gsm8k_train, self.gsm8k_ratio))
+
+        if self.mmlu_ratio > 0:
+            mmlu_train, _ = MMLUBuilder(common_config=common_config)()
+            datasets_with_ratios.append((mmlu_train, self.mmlu_ratio))
+
+        # Normalize ratios to sum to 1.0
+        total_ratio = sum(r for _, r in datasets_with_ratios)
+        datasets_with_ratios = [(ds, r / total_ratio) for ds, r in datasets_with_ratios]
+
+        # Use MultiMixedDataset for flexible mixing
+        mixed_train = MultiMixedDataset(datasets_with_ratios)
+
+        return _MultiMixedDatasetBuilderHelper(mixed_train, task_test)
 
     # Training parameters
     lr_schedule: str = "linear"
@@ -360,7 +454,7 @@ class Config:
     max_batches: int | None = None  # Limit total batches per epoch (None = no limit)
 
     # Model parameters
-    lora_rank: int = 16
+    lora_rank: int = 32
 
     # Infrastructure parameters
     base_url: str | None = None

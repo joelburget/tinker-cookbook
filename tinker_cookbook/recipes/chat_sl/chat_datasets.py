@@ -75,3 +75,96 @@ class NoRobotsBuilder(ChatDatasetBuilder):
         ), SupervisedDatasetFromHFDataset(
             test_dataset, batch_size=self.common_config.batch_size, map_fn=map_fn
         )
+
+
+@chz.chz
+class GSM8KBuilder(ChatDatasetBuilder):
+    """
+    Dataset builder for GSM8K (Grade School Math 8K) - math word problems.
+    Helps preserve mathematical reasoning capabilities during fine-tuning.
+    """
+
+    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset]:
+        dataset = datasets.load_dataset("openai/gsm8k", "main")
+        dataset = cast(datasets.DatasetDict, dataset)
+        train_dataset = dataset["train"].shuffle(seed=0)
+        test_dataset = dataset["test"]
+
+        train_on_what = (
+            TrainOnWhat(self.common_config.train_on_what)
+            if self.common_config.train_on_what
+            else TrainOnWhat.LAST_ASSISTANT_MESSAGE
+        )
+
+        def map_fn(row: dict) -> tinker.Datum:
+            # GSM8K has "question" and "answer" fields
+            # The answer includes chain-of-thought reasoning ending with "#### <number>"
+            messages = [
+                {"role": "user", "content": row["question"]},
+                {"role": "assistant", "content": row["answer"]},
+            ]
+            return conversation_to_datum(
+                messages, self.renderer, self.common_config.max_length, train_on_what
+            )
+
+        return SupervisedDatasetFromHFDataset(
+            train_dataset, batch_size=self.common_config.batch_size, map_fn=map_fn
+        ), SupervisedDatasetFromHFDataset(
+            test_dataset, batch_size=self.common_config.batch_size, map_fn=map_fn
+        )
+
+
+@chz.chz
+class MMLUBuilder(ChatDatasetBuilder):
+    """
+    Dataset builder for MMLU (Massive Multitask Language Understanding).
+    Helps preserve factual knowledge across many domains during fine-tuning.
+    """
+
+    subset: str = "all"  # Can be "all" or specific subjects like "abstract_algebra"
+
+    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset]:
+        dataset = datasets.load_dataset("cais/mmlu", self.subset)
+        dataset = cast(datasets.DatasetDict, dataset)
+
+        # MMLU has auxiliary_train (large), dev, validation, and test splits
+        # Use auxiliary_train for training (99K+ examples)
+        train_dataset = dataset["auxiliary_train"].shuffle(seed=0)
+        test_dataset = dataset["test"]
+
+        train_on_what = (
+            TrainOnWhat(self.common_config.train_on_what)
+            if self.common_config.train_on_what
+            else TrainOnWhat.LAST_ASSISTANT_MESSAGE
+        )
+
+        def format_mmlu_question(row: dict) -> str:
+            """Format MMLU question with multiple choice options."""
+            question = row["question"]
+            choices = row["choices"]
+            options = "\n".join(
+                f"{chr(65 + i)}. {choice}" for i, choice in enumerate(choices)
+            )
+            return f"{question}\n\n{options}"
+
+        def format_mmlu_answer(row: dict) -> str:
+            """Format MMLU answer with the correct choice."""
+            answer_idx = row["answer"]
+            choices = row["choices"]
+            letter = chr(65 + answer_idx)
+            return f"{letter}. {choices[answer_idx]}"
+
+        def map_fn(row: dict) -> tinker.Datum:
+            messages = [
+                {"role": "user", "content": format_mmlu_question(row)},
+                {"role": "assistant", "content": format_mmlu_answer(row)},
+            ]
+            return conversation_to_datum(
+                messages, self.renderer, self.common_config.max_length, train_on_what
+            )
+
+        return SupervisedDatasetFromHFDataset(
+            train_dataset, batch_size=self.common_config.batch_size, map_fn=map_fn
+        ), SupervisedDatasetFromHFDataset(
+            test_dataset, batch_size=self.common_config.batch_size, map_fn=map_fn
+        )

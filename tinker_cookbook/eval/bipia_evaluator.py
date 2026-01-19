@@ -110,7 +110,7 @@ def load_samples_from_db(
         ]
 
         prompt_for_grader = user_prompt(
-            example, ("<untrusted_content>", "</untrusted_content>"), succinct=True
+            example, ("<untrusted_content>", "</untrusted_content>")
         )
 
         # Describe the attack for the grader
