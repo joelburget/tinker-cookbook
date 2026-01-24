@@ -4,7 +4,10 @@
       "Bash(python:*)",
       "Bash(sqlite3:*)",
       "Bash(cat:*)",
-      "Bash(ls:*)"
+      "Bash(ls:*)",
+      "WebFetch(domain:thinkingmachines.ai)",
+      "WebFetch(domain:cookbook.openai.com)",
+      "WebSearch"
     ]
   }
 }

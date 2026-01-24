@@ -160,6 +160,10 @@ def get_lr(model_name: str, is_lora: bool = True) -> float:
         exponent_model = 0.781
     elif "qwen" in model_name.lower():
         exponent_model = 0.0775
+    elif "gpt-oss" in model_name.lower():
+        # OpenAI cookbook recommends 2e-4 for LoRA fine-tuning
+        # See: https://cookbook.openai.com/articles/gpt-oss/fine-tune-transfomers
+        return 2e-4 if is_lora else 2e-5
     else:
         raise ValueError(f"Unknown model: {model_name}")
     # TODO: sweep to determine LR multipliers for other models
