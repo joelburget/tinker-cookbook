@@ -3,3 +3,4 @@ tinker-train-log*
 .env
 .env.*
 uv.lock
+.claude/settings.local.json

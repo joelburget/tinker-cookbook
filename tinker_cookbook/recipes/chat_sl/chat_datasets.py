@@ -3,13 +3,15 @@ Datasets for supervised learning (SFT) that use chat-formatted data, which we
 convert to tokens using a Renderer.
 """
 
+import json
 import logging
+import re
 from typing import cast
 
 import chz
 import datasets
 import tinker
-from tinker_cookbook.renderers import TrainOnWhat
+from tinker_cookbook.renderers import TrainOnWhat, ToolCall, Message
 from tinker_cookbook.supervised.data import (
     SupervisedDatasetFromHFDataset,
     conversation_to_datum,
@@ -167,4 +169,256 @@ class MMLUBuilder(ChatDatasetBuilder):
             train_dataset, batch_size=self.common_config.batch_size, map_fn=map_fn
         ), SupervisedDatasetFromHFDataset(
             test_dataset, batch_size=self.common_config.batch_size, map_fn=map_fn
+        )
+
+
+def _parse_glaive_tools(system_text: str) -> list[dict]:
+    """
+    Parse function definitions from Glaive's system prompt.
+
+    Glaive format embeds JSON objects like:
+    {"name": "func_name", "description": "...", "parameters": {...}}
+    """
+    tools = []
+    # Try to find function definitions with nested parameters
+    brace_stack = []
+    start_idx = None
+
+    for i, char in enumerate(system_text):
+        if char == "{":
+            if not brace_stack:
+                start_idx = i
+            brace_stack.append(char)
+        elif char == "}":
+            if brace_stack:
+                brace_stack.pop()
+                if not brace_stack and start_idx is not None:
+                    try:
+                        candidate = system_text[start_idx : i + 1]
+                        obj = json.loads(candidate)
+                        if isinstance(obj, dict) and "name" in obj and "parameters" in obj:
+                            tools.append(obj)
+                    except json.JSONDecodeError:
+                        pass
+                    start_idx = None
+
+    return tools
+
+
+def _parse_glaive_chat(chat_text: str, tools: list[dict]) -> list[Message]:
+    """
+    Parse Glaive's chat format into a list of Messages.
+
+    Glaive format:
+    USER: [message]
+    ASSISTANT: <functioncall>{"name": "...", "arguments": '...'}
+    FUNCTION RESPONSE: [response]
+    ASSISTANT: [final response]
+    """
+    messages: list[Message] = []
+
+    # Split by role markers
+    # Pattern matches USER:, ASSISTANT:, FUNCTION RESPONSE:, SYSTEM:
+    pattern = r"(USER:|ASSISTANT:|FUNCTION RESPONSE:|SYSTEM:)"
+    parts = re.split(pattern, chat_text)
+
+    i = 0
+    while i < len(parts):
+        part = parts[i].strip()
+
+        if part == "SYSTEM:":
+            i += 1
+            if i < len(parts):
+                content = parts[i].strip()
+                # Remove <|endoftext|> markers
+                content = content.replace("<|endoftext|>", "").strip()
+                if content:
+                    messages.append({"role": "system", "content": content})
+            i += 1
+
+        elif part == "USER:":
+            i += 1
+            if i < len(parts):
+                content = parts[i].strip()
+                content = content.replace("<|endoftext|>", "").strip()
+                if content:
+                    messages.append({"role": "user", "content": content})
+            i += 1
+
+        elif part == "ASSISTANT:":
+            i += 1
+            if i < len(parts):
+                content = parts[i].strip()
+                content = content.replace("<|endoftext|>", "").strip()
+
+                # Check for function call - extract content between <functioncall> tags
+                # Use a non-greedy match that stops at the closing tag or end of content
+                func_match = re.search(
+                    r"<functioncall>\s*(.*?)\s*(?:</functioncall>|<\|endoftext\|>|$)",
+                    content,
+                    re.DOTALL,
+                )
+
+                if func_match:
+                    try:
+                        func_json = func_match.group(1).strip()
+                        # Glaive uses single quotes around arguments JSON, which is invalid JSON
+                        # Format: {"name": "func", "arguments": '{"key": "value"}'}
+                        # Convert to valid JSON by replacing single quotes with proper escaping
+                        args_match = re.search(r'"arguments":\s*\'(.*)\'\s*\}', func_json)
+                        if args_match:
+                            args_str = args_match.group(1)
+                            # Rebuild as valid JSON with properly escaped arguments
+                            func_json = func_json[:args_match.start()] + '"arguments": ' + json.dumps(args_str) + '}'
+                        func_data = json.loads(func_json)
+                        func_name = func_data.get("name", "")
+
+                        # Handle arguments - can be string or dict
+                        args = func_data.get("arguments", {})
+                        if isinstance(args, str):
+                            # Parse JSON string - let errors propagate for filtering
+                            args = json.loads(args) if args else {}
+                        if not isinstance(args, dict):
+                            raise ValueError(f"Expected dict arguments, got {type(args)}")
+                        args_str = json.dumps(args)
+
+                        tool_call = ToolCall(
+                            function=ToolCall.FunctionBody(name=func_name, arguments=args_str),
+                            id=f"call_{len(messages)}",
+                        )
+
+                        # Get any text before the function call
+                        pre_text = content[: func_match.start()].strip()
+
+                        messages.append(
+                            {
+                                "role": "assistant",
+                                "content": pre_text if pre_text else "",
+                                "tool_calls": [tool_call],
+                            }
+                        )
+                    except (json.JSONDecodeError, KeyError) as e:
+                        # Let parsing failures propagate - flatmap_fn will filter these out
+                        raise ValueError(f"Failed to parse function call: {e}") from e
+                else:
+                    if content:
+                        messages.append({"role": "assistant", "content": content})
+            i += 1
+
+        elif part == "FUNCTION RESPONSE:":
+            i += 1
+            if i < len(parts):
+                content = parts[i].strip()
+                content = content.replace("<|endoftext|>", "").strip()
+
+                # Find the tool_call_id from the previous assistant message
+                tool_call_id = None
+                tool_name = None
+                for msg in reversed(messages):
+                    if msg.get("role") == "assistant" and "tool_calls" in msg:
+                        tool_calls = msg.get("tool_calls", [])
+                        if tool_calls:
+                            tool_call_id = tool_calls[0].id
+                            tool_name = tool_calls[0].function.name
+                        break
+
+                if content:
+                    tool_msg: Message = {"role": "tool", "content": content}
+                    if tool_call_id:
+                        tool_msg["tool_call_id"] = tool_call_id
+                    if tool_name:
+                        tool_msg["name"] = tool_name
+                    messages.append(tool_msg)
+            i += 1
+
+        else:
+            i += 1
+
+    return messages
+
+
+@chz.chz
+class GlaiveFunctionCallingBuilder(ChatDatasetBuilder):
+    """
+    Dataset builder for Glaive Function Calling v2.
+
+    This dataset contains 113K examples of function/tool calling, which helps
+    preserve the model's ability to use tools during fine-tuning. This is important
+    when fine-tuning for prompt injection resistance, as the model may otherwise
+    learn to refuse all tool-like content.
+
+    The dataset includes:
+    - Function definitions in system prompts
+    - Multi-turn conversations with function calls
+    - Function responses and final answers
+    """
+
+    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset]:
+        dataset = datasets.load_dataset("glaiveai/glaive-function-calling-v2")
+        dataset = cast(datasets.DatasetDict, dataset)
+        dataset = dataset["train"].shuffle(seed=0)
+        test_ds = dataset.take(1024)
+        train_ds = dataset.skip(1024)
+
+        train_on_what = (
+            TrainOnWhat(self.common_config.train_on_what)
+            if self.common_config.train_on_what
+            else TrainOnWhat.ALL_ASSISTANT_MESSAGES
+        )
+
+        def flatmap_fn(row: dict) -> list[tinker.Datum]:
+            """Parse a Glaive example, returning empty list if malformed."""
+            try:
+                system_text = row.get("system", "")
+                chat_text = row.get("chat", "")
+
+                # Parse tools from system prompt
+                tools = _parse_glaive_tools(system_text)
+
+                # Parse chat into messages
+                messages = _parse_glaive_chat(chat_text, tools)
+
+                # Skip examples with no valid messages
+                if not messages:
+                    return []
+
+                # If renderer supports tool formatting, use it for system message
+                if tools and hasattr(self.renderer, "create_conversation_prefix_with_tools"):
+                    # Extract any non-tool system content
+                    base_system = ""
+                    for line in system_text.split("\n"):
+                        if not line.strip().startswith("{"):
+                            base_system += line + "\n"
+                    base_system = base_system.strip()
+
+                    # Create system message with tools using renderer's method
+                    tool_system = self.renderer.create_conversation_prefix_with_tools(
+                        tools, base_system
+                    )
+                    # Insert or replace system message
+                    if messages and messages[0]["role"] == "system":
+                        messages[0] = tool_system[0]
+                    else:
+                        messages = tool_system + messages
+                elif tools:
+                    # Fallback: include tools in system message as text
+                    tool_text = "\n\nAvailable functions:\n" + json.dumps(tools, indent=2)
+                    if messages and messages[0]["role"] == "system":
+                        messages[0]["content"] += tool_text
+                    else:
+                        messages.insert(0, {"role": "system", "content": tool_text})
+
+                datum = conversation_to_datum(
+                    messages, self.renderer, self.common_config.max_length, train_on_what
+                )
+                return [datum]
+            except Exception as e:
+                # Skip malformed examples (about 5.7% of dataset)
+                logger.debug(f"Skipping malformed Glaive example: {e}")
+                return []
+
+        return SupervisedDatasetFromHFDataset(
+            train_ds, batch_size=self.common_config.batch_size, flatmap_fn=flatmap_fn
+        ), SupervisedDatasetFromHFDataset(
+            test_ds, batch_size=self.common_config.batch_size, flatmap_fn=flatmap_fn
         )

@@ -41,6 +41,7 @@ from tinker_cookbook.supervised.dataset_types import (
     ChatDatasetBuilderCommonConfig,
 )
 from tinker_cookbook.recipes.chat_sl.chat_datasets import (
+    GlaiveFunctionCallingBuilder,
     GSM8KBuilder,
     MMLUBuilder,
     Tulu3Builder,
@@ -393,9 +394,10 @@ class Config:
     # Data mixing parameters (to prevent catastrophic forgetting)
     # Ratios should sum to 1.0. Set task_ratio to 1.0 to disable mixing.
     task_ratio: float = 0.25  # Prompt injection task data
-    tulu_ratio: float = 0.55  # General instruction following (Tulu-3)
+    tulu_ratio: float = 0.45  # General instruction following (Tulu-3)
     gsm8k_ratio: float = 0.10  # Math reasoning (GSM8K)
     mmlu_ratio: float = 0.10  # Factual knowledge (MMLU)
+    tool_use_ratio: float = 0.10  # Tool/function calling (Glaive)
 
     @chz.init_property
     def dataset_builder(self) -> SupervisedDatasetBuilder:
@@ -438,6 +440,10 @@ class Config:
         if self.mmlu_ratio > 0:
             mmlu_train, _ = MMLUBuilder(common_config=common_config)()
             datasets_with_ratios.append((mmlu_train, self.mmlu_ratio))
+
+        if self.tool_use_ratio > 0:
+            tool_use_train, _ = GlaiveFunctionCallingBuilder(common_config=common_config)()
+            datasets_with_ratios.append((tool_use_train, self.tool_use_ratio))
 
         # Normalize ratios to sum to 1.0
         total_ratio = sum(r for _, r in datasets_with_ratios)
