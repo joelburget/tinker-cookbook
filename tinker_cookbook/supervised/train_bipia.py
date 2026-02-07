@@ -566,7 +566,8 @@ async def main(config: Config):
     Training and evaluation metrics share the same ``step`` index to keep dashboards easy
     to read.
     """
-    resume_info = checkpoint_utils.get_last_checkpoint(config.log_path)
+    resume_info = None
+    # resume_info = checkpoint_utils.get_last_checkpoint(config.log_path)
     # if resume_info:
     #     start_epoch = resume_info["epoch"]
     #     start_batch = resume_info["batch"]
