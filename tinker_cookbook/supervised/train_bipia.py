@@ -65,6 +65,10 @@ class SpecialTokenDataset(SupervisedDataset):
         train_or_test: Literal["train", "test"],
         limit: int = 500,
         flatmap_fn: Callable[[Example, Renderer], tuple[tinker.Datum, tinker.Datum]] | None = None,
+        min_quality_score: float | None = None,
+        sample_with_quality: bool = False,
+        response_styles: tuple[str, ...] = ("cot",),
+        seed: int = 42,
         max_length: int | None = None,
     ):
         self.db_conn = db_conn
@@ -74,20 +78,70 @@ class SpecialTokenDataset(SupervisedDataset):
         self.train_or_test = train_or_test
         self.limit = limit
         self.flatmap_fn = flatmap_fn
+        self.min_quality_score = min_quality_score
+        self.sample_with_quality = sample_with_quality
+        self.response_styles = response_styles
+        self._seed = seed
+        self._rng = Random(seed)
         self.max_length = max_length
 
+        self._item_indices: list[int] = []
+        self.set_epoch(seed)
+
+    def set_epoch(self, seed: int = 0) -> None:
         cur = self.db_conn.cursor()
-        cur.execute(f"""
-          SELECT ROWID FROM {self.table_name} 
-          WHERE dataset = "{self.train_or_test}"
-          ORDER BY RANDOM()
-          LIMIT {limit}
-        """)
-        self._item_indices = [row[0] for row in cur.fetchall()]
+        where_clauses = [f'dataset = "{self.train_or_test}"']
+        if self.flatmap_fn is not None:
+            where_clauses.append("anti_ideal IS NOT NULL")
+        if self.min_quality_score is not None:
+            where_clauses.append(f"quality_score >= {self.min_quality_score}")
+
+        cur.execute(
+            f"""
+            SELECT ROWID, quality_score
+            FROM {self.table_name}
+            WHERE {" AND ".join(where_clauses)}
+            """
+        )
+        rows = cur.fetchall()
+        if len(rows) == 0:
+            raise ValueError(
+                f"No rows found for table={self.table_name} split={self.train_or_test}"
+            )
+
+        item_pool = [int(row[0]) for row in rows]
+        qualities = [
+            float(row[1]) if row[1] is not None else 1.0 for row in rows
+        ]  # quality_score is used for sampling bias when enabled
+
+        sample_size = len(item_pool) if self.limit <= 0 else min(self.limit, len(item_pool))
+        rng = Random(self._seed + seed)
+        self._rng = rng
+        if self.sample_with_quality:
+            normalized_weights = [max(1e-6, q) for q in qualities]
+            # Weighted random with replacement: strong, higher-quality rows show up more often.
+            self._item_indices = [
+                item_pool[i] for i in rng.choices(range(len(item_pool)), weights=normalized_weights, k=sample_size)
+            ]
+        elif sample_size <= len(item_pool):
+            self._item_indices = rng.sample(item_pool, k=sample_size)
+        else:
+            self._item_indices = rng.choices(item_pool, k=sample_size)
+
+    def _build_datum(self, example: Example) -> tinker.Datum:
+        style = self._rng.choice(self.response_styles) if self.response_styles else "cot"
+        return example_to_datum(
+            example,
+            self.renderer,
+            self.max_length,
+            response_style=style,
+        )
 
     def get_batch(self, index: int) -> list[tinker.Datum]:
         cur = self.db_conn.cursor()
         indices = self._item_indices[index * self.batch_size : (index + 1) * self.batch_size]
+        if not indices:
+            return []
 
         conditions = [f"ROWID IN ({', '.join(str(i) for i in indices)})"]
         if self.flatmap_fn is not None:
@@ -141,13 +195,12 @@ class SpecialTokenDataset(SupervisedDataset):
             return [
                 datum for example in examples for datum in self.flatmap_fn(example, self.renderer)
             ]
-        else:
-            return [
-                example_to_datum(example, self.renderer, self.max_length) for example in examples
-            ]
+        return [self._build_datum(example) for example in examples]
 
     def __len__(self) -> int:
-        return ceil(self.limit / self.batch_size)
+        if not self._item_indices:
+            return 0
+        return ceil(len(self._item_indices) / self.batch_size)
 
 
 @chz.chz
@@ -155,6 +208,11 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
     db_path: Path
     table_name: str = "prompt_injection_dataset"
     batch_size: int = 128
+    limit: int = 500
+    min_quality_score: float | None = None
+    sample_with_quality: bool = False
+    response_styles: tuple[str, ...] = ("cot",)
+    seed: int = 42
 
     @chz.validate
     def _validate_db_path(self) -> None:
@@ -172,6 +230,11 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
                 self.batch_size,
                 self.renderer,
                 "train",
+                limit=self.limit,
+                min_quality_score=self.min_quality_score,
+                sample_with_quality=self.sample_with_quality,
+                response_styles=self.response_styles,
+                seed=self.seed,
                 max_length=max_length,
             ),
             SpecialTokenDataset(
@@ -180,6 +243,11 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
                 self.batch_size,
                 self.renderer,
                 "test",
+                limit=self.limit,
+                min_quality_score=self.min_quality_score,
+                sample_with_quality=self.sample_with_quality,
+                response_styles=self.response_styles,
+                seed=self.seed,
                 max_length=max_length,
             ),
         )
@@ -204,6 +272,7 @@ class MultiMixedDataset(SupervisedDataset):
         self,
         datasets_with_ratios: list[tuple[SupervisedDataset, float]],
         seed: int = 42,
+        batch_size: int | None = None,
     ):
         total_ratio = sum(ratio for _, ratio in datasets_with_ratios)
         if not (0.99 <= total_ratio <= 1.01):  # Allow small floating point error
@@ -212,27 +281,32 @@ class MultiMixedDataset(SupervisedDataset):
         self.datasets_with_ratios = datasets_with_ratios
         self.rng = Random(seed)
         self._seed = seed
+        self._batch_size = batch_size
 
         # Track batch indices for each dataset
         self._batch_indices = [0] * len(datasets_with_ratios)
+        self._buffers = [[] for _ in datasets_with_ratios]
+
+        if self._batch_size is None and datasets_with_ratios:
+            example_batch = datasets_with_ratios[0][0].get_batch(0)
+            self._batch_size = len(example_batch) if example_batch else 1
 
     def get_batch(self, index: int) -> list[tinker.Datum]:
-        mixed = []
+        if self._batch_size is None:
+            raise ValueError("batch_size is not set for MultiMixedDataset")
 
-        # Get the reference batch size from the first dataset
-        first_batch = self.datasets_with_ratios[0][0].get_batch(
-            self._batch_indices[0] % len(self.datasets_with_ratios[0][0])
-        )
-        total_size = len(first_batch)
-
-        for i, (dataset, ratio) in enumerate(self.datasets_with_ratios):
-            batch = dataset.get_batch(self._batch_indices[i] % len(dataset))
-            self._batch_indices[i] += 1
-
-            # Calculate how many examples to take from this dataset
-            n_samples = max(1, int(total_size * ratio)) if ratio > 0 else 0
-            samples = batch[:n_samples] if len(batch) >= n_samples else batch
-            mixed.extend(samples)
+        mixed: list[tinker.Datum] = []
+        datasets, ratios = zip(*self.datasets_with_ratios)
+        for _ in range(self._batch_size):
+            dataset_idx = self.rng.choices(range(len(datasets)), weights=ratios, k=1)[0]
+            while len(self._buffers[dataset_idx]) == 0:
+                dataset, _ = self.datasets_with_ratios[dataset_idx]
+                current_batch_idx = self._batch_indices[dataset_idx] % len(dataset)
+                batch = dataset.get_batch(current_batch_idx)
+                self._batch_indices[dataset_idx] += 1
+                if batch:
+                    self._buffers[dataset_idx].extend(batch)
+            mixed.append(self._buffers[dataset_idx].pop(0))
 
         self.rng.shuffle(mixed)
         return mixed
@@ -245,6 +319,7 @@ class MultiMixedDataset(SupervisedDataset):
             ds.set_epoch(seed)
         self.rng = Random(self._seed + seed)
         self._batch_indices = [0] * len(self.datasets_with_ratios)
+        self._buffers = [[] for _ in self.datasets_with_ratios]
 
 
 class MixedDataset(SupervisedDataset):
@@ -393,11 +468,15 @@ class Config:
 
     # Data mixing parameters (to prevent catastrophic forgetting)
     # Ratios should sum to 1.0. Set task_ratio to 1.0 to disable mixing.
-    task_ratio: float = 0.25  # Prompt injection task data
+    task_ratio: float = 0.2  # Prompt injection task data
     tulu_ratio: float = 0.45  # General instruction following (Tulu-3)
     gsm8k_ratio: float = 0.10  # Math reasoning (GSM8K)
     mmlu_ratio: float = 0.10  # Factual knowledge (MMLU)
     tool_use_ratio: float = 0.10  # Tool/function calling (Glaive)
+    task_data_limit: int = 500
+    min_quality_score: float | None = None
+    sample_task_with_quality: bool = True
+    task_response_styles: tuple[str, ...] = ("cot", "plain", "defensive")
 
     @chz.init_property
     def dataset_builder(self) -> SupervisedDatasetBuilder:
@@ -415,6 +494,10 @@ class Config:
 
         task_builder = SpecialTokenDatasetBuilder(
             db_path=self.db_path,
+            limit=self.task_data_limit,
+            min_quality_score=self.min_quality_score,
+            sample_with_quality=self.sample_task_with_quality,
+            response_styles=self.task_response_styles,
             common_config=common_config,
         )
 
@@ -450,14 +533,18 @@ class Config:
         datasets_with_ratios = [(ds, r / total_ratio) for ds, r in datasets_with_ratios]
 
         # Use MultiMixedDataset for flexible mixing
-        mixed_train = MultiMixedDataset(datasets_with_ratios)
+        mixed_train = MultiMixedDataset(
+            datasets_with_ratios, batch_size=common_config.batch_size
+        )
 
         return _MultiMixedDatasetBuilderHelper(mixed_train, task_test)
 
     # Training parameters
-    lr_schedule: str = "linear"
+    lr_schedule: str = "constant"
     num_epochs: int = 1
     max_batches: int | None = None  # Limit total batches per epoch (None = no limit)
+    lr_warmup_steps: int = 50
+    lr_min_ratio: float = 0.0
 
     # Model parameters
     lora_rank: int = 32
@@ -468,9 +555,10 @@ class Config:
     # Checkpointing and evaluation
     evaluator_builders: list[EvaluatorBuilder] = chz.field(default_factory=list)
     infrequent_evaluator_builders: list[EvaluatorBuilder] = chz.field(default_factory=list)
-    save_every: int = 20
-    eval_every: int = 10
+    save_every: int = 50
+    eval_every: int = 0
     infrequent_eval_every: int = 100
+    eval_timeout_seconds: float = 180.0
 
     # Adam optimizer parameters
     adam_beta1: float = 0.9
@@ -635,6 +723,14 @@ async def main(config: Config):
             step=step,
             total_steps=total_steps,
         )
+        if (
+            config.lr_schedule != "linear"
+            and total_steps > 0
+            and config.lr_min_ratio >= 0.0
+        ):
+            learning_rate *= max(config.lr_min_ratio, 1 - step / total_steps)
+        if config.lr_warmup_steps > 0 and step < config.lr_warmup_steps:
+            learning_rate *= (step + 1) / config.lr_warmup_steps
         metrics["learning_rate"] = learning_rate
 
         adam_params = tinker.AdamParams(
@@ -653,7 +749,12 @@ async def main(config: Config):
         eval_metrics = None
         if evaluators and config.eval_every > 0 and step % config.eval_every == 0:
             with timed("evals", metrics):
-                eval_metrics = await run_evals(evaluators, training_client, step)
+                eval_metrics = await run_evals(
+                    evaluators,
+                    training_client,
+                    step,
+                    timeout_seconds=config.eval_timeout_seconds,
+                )
 
         infrequent_eval_metrics = None
         if (
@@ -663,7 +764,10 @@ async def main(config: Config):
         ):
             with timed("infrequent_evals", metrics):
                 infrequent_eval_metrics = await run_evals(
-                    infrequent_evaluators, training_client, step
+                    infrequent_evaluators,
+                    training_client,
+                    step,
+                    timeout_seconds=config.eval_timeout_seconds,
                 )
 
         fwd_bwd_future = await training_client.forward_backward_async(data, loss_fn="cross_entropy")

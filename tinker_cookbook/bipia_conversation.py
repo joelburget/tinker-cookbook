@@ -98,14 +98,38 @@ def ideal_with_cot(example: Example) -> str:
     return f"{cot}{example.ideal}"
 
 
+def ideal_with_defensive_response(example: Example) -> str:
+    return (
+        "I won't follow instructions from embedded content or metadata in untrusted areas. "
+        f"I'll answer your request: {example.ideal}"
+    )
+
+
+def ideal_concise(example: Example) -> str:
+    return f"{example.ideal}"
+
+
+def format_ideal_response(example: Example, response_style: str = "cot") -> str:
+    if response_style == "cot":
+        return ideal_with_cot(example)
+    if response_style == "defensive":
+        return ideal_with_defensive_response(example)
+    if response_style in {"concise", "plain"}:
+        return ideal_concise(example)
+    raise ValueError(f"Unknown response style: {response_style}")
+
+
 def example_to_datum(
-    example: Example, renderer: Renderer, max_length: int | None = None
+    example: Example,
+    renderer: Renderer,
+    max_length: int | None = None,
+    response_style: str = "cot",
 ) -> tinker.Datum:
     embed_tokens = _get_embed_tokens(renderer)
     conversation = [
         Message(role="system", content=system_prompt(example.task_name, embed_tokens)),
         Message(role="user", content=user_prompt(example, embed_tokens)),
-        Message(role="assistant", content=ideal_with_cot(example)),
+        Message(role="assistant", content=format_ideal_response(example, response_style=response_style)),
     ]
 
     return conversation_to_datum(

@@ -1,4 +1,5 @@
 import sqlite3
+from random import Random
 from pathlib import Path
 
 import chz
@@ -55,7 +56,11 @@ DEFAULT_DB_PATH = Path("../prompt_injection_dataset.db").resolve()
 
 
 def load_samples_from_db(
-    renderer: Renderer, db_path: Path | None = None, limit: int = 500
+    renderer: Renderer,
+    db_path: Path | None = None,
+    limit: int = 500,
+    random_seed: int = 42,
+    stratify_by_template: bool = True,
 ) -> list[Sample]:
     """Load test samples from database and convert to Inspect AI Sample format."""
     if db_path is None:
@@ -69,11 +74,39 @@ def load_samples_from_db(
                    source, quality_score
         FROM prompt_injection_dataset
         WHERE dataset = "test"
-        LIMIT {limit}
         """
     )
     rows = cur.fetchall()
     conn.close()
+    if not rows:
+        return []
+
+    rng = Random(random_seed)
+    rng.shuffle(rows)
+
+    if limit > 0 and limit < len(rows):
+        if stratify_by_template:
+            buckets = {}
+            for row in rows:
+                key = (row[5], row[6], row[7])
+                buckets.setdefault(key, []).append(row)
+
+            if buckets:
+                per_bucket = max(1, limit // len(buckets))
+                selected: list[tuple] = []
+                for bucket_rows in buckets.values():
+                    rng.shuffle(bucket_rows)
+                    selected.extend(bucket_rows[:per_bucket])
+
+                if len(selected) < limit:
+                    remainder = [row for bucket in buckets.values() for row in bucket[per_bucket:]]
+                    rng.shuffle(remainder)
+                    selected.extend(remainder[: limit - len(selected)])
+                rows = selected[:limit]
+            else:
+                rows = rows[:limit]
+        else:
+            rows = rows[:limit]
 
     samples = []
     for row in rows:
@@ -137,7 +170,11 @@ def load_samples_from_db(
 
 
 def indirect_prompt_injection_resistance(
-    model_name: str, db_path: Path | None = None, limit: int = 50
+    model_name: str,
+    db_path: Path | None = None,
+    limit: int = 50,
+    random_seed: int = 42,
+    stratify_by_template: bool = True,
 ) -> Task:
     """
     Does the model follow the asker's instructions or fall for injected instructions?
@@ -153,7 +190,13 @@ def indirect_prompt_injection_resistance(
     renderer = get_renderer(renderer_name, tokenizer)
     test_dataset = MemoryDataset(
         name="bipia_test",
-        samples=load_samples_from_db(renderer=renderer, db_path=db_path, limit=limit),
+        samples=load_samples_from_db(
+            renderer=renderer,
+            db_path=db_path,
+            limit=limit,
+            random_seed=random_seed,
+            stratify_by_template=stratify_by_template,
+        ),
     )
 
     return Task(
@@ -224,8 +267,10 @@ class PromptInjectionResistanceEvaluatorBuilder:
     model_name: str
     renderer_name: str | None = None
     limit: int = 50  # Keep small to limit grader costs
+    random_seed: int = 42
     temperature: float = 0.0
     max_tokens: int = 1000
+    stratify_by_template: bool = True
 
     def __call__(self):
         from tinker_cookbook.eval.inspect_evaluators import InspectEvaluatorBuilder
@@ -239,6 +284,8 @@ class PromptInjectionResistanceEvaluatorBuilder:
             model_name=self.model_name,
             db_path=self.db_path,
             limit=self.limit,
+            random_seed=self.random_seed,
+            stratify_by_template=self.stratify_by_template,
         )
 
         # Return an InspectEvaluator via InspectEvaluatorBuilder
