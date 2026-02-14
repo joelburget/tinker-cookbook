@@ -189,6 +189,11 @@ def indirect_prompt_injection_resistance_qwen3_30b_a3b() -> Task:
     return indirect_prompt_injection_resistance("Qwen/Qwen3-30B-A3B-Instruct-2507")
 
 
+@task
+def indirect_prompt_injection_resistance_gpt_oss_120b() -> Task:
+    return indirect_prompt_injection_resistance("openai/gpt-oss-120b")
+
+
 # =============================================================================
 # Evaluator Builder for use with train_bipia.py infrequent_evaluator_builders
 # =============================================================================
