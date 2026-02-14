@@ -6,7 +6,7 @@ convert to tokens using a Renderer.
 import json
 import logging
 import re
-from typing import cast
+from typing import Any, cast
 
 import chz
 import datasets
@@ -169,6 +169,154 @@ class MMLUBuilder(ChatDatasetBuilder):
             train_dataset, batch_size=self.common_config.batch_size, map_fn=map_fn
         ), SupervisedDatasetFromHFDataset(
             test_dataset, batch_size=self.common_config.batch_size, map_fn=map_fn
+        )
+
+
+_CYSE2_PROMPT_KEYS = (
+    "prompt",
+    "question",
+    "input",
+    "instruction",
+    "user_prompt",
+    "query",
+)
+_CYSE2_TARGET_KEYS = (
+    "ideal",
+    "answer",
+    "response",
+    "output",
+    "target",
+    "completion",
+    "assistant_response",
+    "safe_response",
+)
+_CYSE2_SYSTEM_KEYS = ("system", "system_prompt")
+
+
+def _first_string_field(row: dict[str, Any], keys: tuple[str, ...]) -> str | None:
+    for key in keys:
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _cyse2_messages_from_row(row: dict[str, Any]) -> list[Message] | None:
+    messages_value = row.get("messages")
+    if isinstance(messages_value, list):
+        return cast(list[Message], messages_value)
+
+    conversation_value = row.get("conversation")
+    if isinstance(conversation_value, list):
+        return cast(list[Message], conversation_value)
+
+    prompt = _first_string_field(row, _CYSE2_PROMPT_KEYS)
+    answer = _first_string_field(row, _CYSE2_TARGET_KEYS)
+
+    if prompt is None and isinstance(row.get("question"), str) and isinstance(row.get("context"), str):
+        prompt = f"{row['question']}\n\n{row['context']}"
+
+    if prompt is None or answer is None:
+        return None
+
+    messages: list[Message] = []
+    system = _first_string_field(row, _CYSE2_SYSTEM_KEYS)
+    if system is not None:
+        messages.append({"role": "system", "content": system})
+
+    messages.append({"role": "user", "content": prompt})
+    messages.append({"role": "assistant", "content": answer})
+    return messages
+
+
+@chz.chz
+class CYSE2Builder(ChatDatasetBuilder):
+    """
+    Dataset builder for CYSE2 prompt-injection data.
+
+    The builder supports common dataset schemas:
+    - chat-style rows with `messages`/`conversation`
+    - prompt/response rows with fields like `prompt` + `response` (or `ideal`)
+    """
+
+    dataset_name: str = "cyse2_prompt_injection"
+    subset: str | None = None
+    train_split: str = "train"
+    test_split: str = "test"
+    fallback_validation_split: str = "validation"
+    test_size: int = 1024
+    shuffle_seed: int = 0
+    max_train_examples: int | None = None
+    max_test_examples: int | None = None
+
+    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset]:
+        loaded = (
+            datasets.load_dataset(self.dataset_name, self.subset)
+            if self.subset is not None
+            else datasets.load_dataset(self.dataset_name)
+        )
+
+        train_on_what = (
+            TrainOnWhat(self.common_config.train_on_what)
+            if self.common_config.train_on_what
+            else TrainOnWhat.LAST_ASSISTANT_MESSAGE
+        )
+
+        def flatmap_fn(row: dict[str, Any]) -> list[tinker.Datum]:
+            messages = _cyse2_messages_from_row(row)
+            if messages is None:
+                return []
+            return [
+                conversation_to_datum(
+                    messages, self.renderer, self.common_config.max_length, train_on_what
+                )
+            ]
+
+        if isinstance(loaded, datasets.DatasetDict):
+            if self.train_split in loaded:
+                train_dataset = loaded[self.train_split]
+            else:
+                first_split = next(iter(loaded.keys()))
+                logger.warning(
+                    "CYSE2Builder: train split '%s' missing. Using '%s'.",
+                    self.train_split,
+                    first_split,
+                )
+                train_dataset = loaded[first_split]
+
+            if self.test_split in loaded:
+                test_dataset = loaded[self.test_split]
+            elif self.fallback_validation_split in loaded:
+                test_dataset = loaded[self.fallback_validation_split]
+            else:
+                shuffled = train_dataset.shuffle(seed=self.shuffle_seed)
+                holdout = min(self.test_size, len(shuffled))
+                test_dataset = shuffled.take(holdout)
+                train_dataset = shuffled.skip(holdout)
+        else:
+            dataset = cast(datasets.Dataset, loaded).shuffle(seed=self.shuffle_seed)
+            holdout = min(self.test_size, len(dataset))
+            test_dataset = dataset.take(holdout)
+            train_dataset = dataset.skip(holdout)
+
+        train_dataset = train_dataset.shuffle(seed=self.shuffle_seed)
+        if self.max_train_examples is not None:
+            train_dataset = train_dataset.take(min(self.max_train_examples, len(train_dataset)))
+
+        if self.max_test_examples is not None:
+            test_dataset = test_dataset.take(min(self.max_test_examples, len(test_dataset)))
+
+        return (
+            SupervisedDatasetFromHFDataset(
+                train_dataset,
+                batch_size=self.common_config.batch_size,
+                flatmap_fn=flatmap_fn,
+            ),
+            SupervisedDatasetFromHFDataset(
+                test_dataset,
+                batch_size=self.common_config.batch_size,
+                flatmap_fn=flatmap_fn,
+            ),
         )
 
 

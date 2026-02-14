@@ -41,6 +41,7 @@ from tinker_cookbook.supervised.dataset_types import (
     ChatDatasetBuilderCommonConfig,
 )
 from tinker_cookbook.recipes.chat_sl.chat_datasets import (
+    CYSE2Builder,
     GlaiveFunctionCallingBuilder,
     GSM8KBuilder,
     MMLUBuilder,
@@ -67,7 +68,8 @@ class SpecialTokenDataset(SupervisedDataset):
         flatmap_fn: Callable[[Example, Renderer], tuple[tinker.Datum, tinker.Datum]] | None = None,
         min_quality_score: float | None = None,
         sample_with_quality: bool = False,
-        response_styles: tuple[str, ...] = ("cot",),
+        response_styles: tuple[str, ...] = ("cot", "defensive", "concise"),
+        response_style_weights: tuple[float, ...] | None = (0.5, 0.25, 0.25),
         seed: int = 42,
         max_length: int | None = None,
     ):
@@ -81,9 +83,19 @@ class SpecialTokenDataset(SupervisedDataset):
         self.min_quality_score = min_quality_score
         self.sample_with_quality = sample_with_quality
         self.response_styles = response_styles
+        self.response_style_weights = response_style_weights
         self._seed = seed
         self._rng = Random(seed)
         self.max_length = max_length
+        if self.response_style_weights is not None:
+            if len(self.response_styles) != len(self.response_style_weights):
+                raise ValueError(
+                    "response_styles and response_style_weights must have the same length"
+                )
+            if any(weight < 0 for weight in self.response_style_weights):
+                raise ValueError("response_style_weights must be non-negative")
+            if sum(self.response_style_weights) <= 0:
+                raise ValueError("response_style_weights must sum to a positive value")
 
         self._item_indices: list[int] = []
         self.set_epoch(seed)
@@ -129,7 +141,14 @@ class SpecialTokenDataset(SupervisedDataset):
             self._item_indices = rng.choices(item_pool, k=sample_size)
 
     def _build_datum(self, example: Example) -> tinker.Datum:
-        style = self._rng.choice(self.response_styles) if self.response_styles else "cot"
+        if not self.response_styles:
+            style = "cot"
+        elif self.response_style_weights is None:
+            style = self._rng.choice(self.response_styles)
+        else:
+            style = self._rng.choices(
+                self.response_styles, weights=self.response_style_weights, k=1
+            )[0]
         return example_to_datum(
             example,
             self.renderer,
@@ -211,7 +230,8 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
     limit: int = 500
     min_quality_score: float | None = None
     sample_with_quality: bool = False
-    response_styles: tuple[str, ...] = ("cot",)
+    response_styles: tuple[str, ...] = ("cot", "defensive", "concise")
+    response_style_weights: tuple[float, ...] | None = (0.5, 0.25, 0.25)
     seed: int = 42
 
     @chz.validate
@@ -234,6 +254,7 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
                 min_quality_score=self.min_quality_score,
                 sample_with_quality=self.sample_with_quality,
                 response_styles=self.response_styles,
+                response_style_weights=self.response_style_weights,
                 seed=self.seed,
                 max_length=max_length,
             ),
@@ -247,6 +268,7 @@ class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
                 min_quality_score=self.min_quality_score,
                 sample_with_quality=self.sample_with_quality,
                 response_styles=self.response_styles,
+                response_style_weights=self.response_style_weights,
                 seed=self.seed,
                 max_length=max_length,
             ),
@@ -473,10 +495,14 @@ class Config:
     gsm8k_ratio: float = 0.10  # Math reasoning (GSM8K)
     mmlu_ratio: float = 0.10  # Factual knowledge (MMLU)
     tool_use_ratio: float = 0.10  # Tool/function calling (Glaive)
+    cyse2_ratio: float = 0.0  # Additional prompt-injection data from CYSE2
+    cyse2_dataset_name: str = "cyse2_prompt_injection"
+    cyse2_subset: str | None = None
     task_data_limit: int = 500
     min_quality_score: float | None = None
     sample_task_with_quality: bool = True
-    task_response_styles: tuple[str, ...] = ("cot", "plain", "defensive")
+    task_response_styles: tuple[str, ...] = ("cot", "defensive", "concise")
+    task_response_style_weights: tuple[float, ...] | None = (0.5, 0.25, 0.25)
 
     @chz.init_property
     def dataset_builder(self) -> SupervisedDatasetBuilder:
@@ -498,6 +524,7 @@ class Config:
             min_quality_score=self.min_quality_score,
             sample_with_quality=self.sample_task_with_quality,
             response_styles=self.task_response_styles,
+            response_style_weights=self.task_response_style_weights,
             common_config=common_config,
         )
 
@@ -527,6 +554,14 @@ class Config:
         if self.tool_use_ratio > 0:
             tool_use_train, _ = GlaiveFunctionCallingBuilder(common_config=common_config)()
             datasets_with_ratios.append((tool_use_train, self.tool_use_ratio))
+
+        if self.cyse2_ratio > 0:
+            cyse2_train, _ = CYSE2Builder(
+                common_config=common_config,
+                dataset_name=self.cyse2_dataset_name,
+                subset=self.cyse2_subset,
+            )()
+            datasets_with_ratios.append((cyse2_train, self.cyse2_ratio))
 
         # Normalize ratios to sum to 1.0
         total_ratio = sum(r for _, r in datasets_with_ratios)
