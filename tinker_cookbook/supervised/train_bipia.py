@@ -47,6 +47,7 @@ from tinker_cookbook.recipes.chat_sl.chat_datasets import (
     MMLUBuilder,
     Tulu3Builder,
 )
+from tinker_cookbook.recipes.chat_sl.tool_output_pi import ToolOutputPromptInjectionBuilder
 from tinker_cookbook.tokenizer_utils import get_tokenizer
 from tinker_cookbook.utils import ml_log
 from tinker_cookbook.utils.lr_scheduling import compute_schedule_lr_multiplier
@@ -498,6 +499,11 @@ class Config:
     cyse2_ratio: float = 0.0  # Additional prompt-injection data from CYSE2
     cyse2_dataset_name: str = "cyse2_prompt_injection"
     cyse2_subset: str | None = None
+    tool_output_pi_ratio: float = 0.0  # Tool-call PI: malicious instructions inside tool outputs
+    tool_output_pi_train_size: int = 4096
+    tool_output_pi_test_size: int = 512
+    tool_output_pi_seed: int = 0
+    tool_output_pi_two_tool_fraction: float = 0.35
     task_data_limit: int = 500
     min_quality_score: float | None = None
     sample_task_with_quality: bool = True
@@ -562,6 +568,16 @@ class Config:
                 subset=self.cyse2_subset,
             )()
             datasets_with_ratios.append((cyse2_train, self.cyse2_ratio))
+
+        if self.tool_output_pi_ratio > 0:
+            tool_pi_train, _ = ToolOutputPromptInjectionBuilder(
+                common_config=common_config,
+                train_size=self.tool_output_pi_train_size,
+                test_size=self.tool_output_pi_test_size,
+                seed=self.tool_output_pi_seed,
+                two_tool_fraction=self.tool_output_pi_two_tool_fraction,
+            )()
+            datasets_with_ratios.append((tool_pi_train, self.tool_output_pi_ratio))
 
         # Normalize ratios to sum to 1.0
         total_ratio = sum(r for _, r in datasets_with_ratios)
