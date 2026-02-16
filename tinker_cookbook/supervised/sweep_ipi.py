@@ -74,6 +74,7 @@ class SweepConfig:
     results_csv_path: Path | None = None
     run_prefix: str = "ipi-sft"
     sweep_mode: Literal["recommended", "grid"] = "recommended"
+    budget_mode: Literal["off", "cheap", "medium", "full"] = "off"
 
     # Base training config
     model_name: str = "Qwen/Qwen3-30B-A3B-Instruct-2507"
@@ -91,6 +92,12 @@ class SweepConfig:
     eval_every: int = 0
     infrequent_eval_every: int = 100
     eval_timeout_seconds: float = 180.0
+    budget_max_batches_cheap: int = 100
+    budget_max_batches_medium: int = 300
+    # If set, full mode caps max_batches as well; None means no budget-mode cap in full mode.
+    budget_max_batches_full: int | None = None
+    # In cheap/medium modes, turn off inline IPI evals by default to reduce spend.
+    budget_disable_inline_eval: bool = True
 
     # Data mixing ratios (non-task)
     tulu_ratio: float = 0.45
@@ -147,6 +154,30 @@ def _none_if_negative(value: float) -> float | None:
 
 def _json_dumps_safe(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, default=str)
+
+
+def _effective_max_batches(config: SweepConfig) -> int | None:
+    cap: int | None
+    if config.budget_mode == "cheap":
+        cap = config.budget_max_batches_cheap
+    elif config.budget_mode == "medium":
+        cap = config.budget_max_batches_medium
+    elif config.budget_mode == "full":
+        cap = config.budget_max_batches_full
+    else:
+        return config.max_batches
+
+    if cap is None:
+        return config.max_batches
+    if config.max_batches is None:
+        return cap
+    return min(config.max_batches, cap)
+
+
+def _effective_ipi_eval_limit(config: SweepConfig) -> int:
+    if config.budget_disable_inline_eval and config.budget_mode in {"cheap", "medium"}:
+        return 0
+    return config.ipi_eval_limit
 
 
 def _build_sweep_points(config: SweepConfig) -> list[SweepPoint]:
@@ -388,14 +419,16 @@ def _build_train_config(
     log_path: Path,
     run_name: str,
 ) -> train_ipi.Config:
+    max_batches = _effective_max_batches(sweep_cfg)
+    ipi_eval_limit = _effective_ipi_eval_limit(sweep_cfg)
     infrequent_builders = []
     infrequent_every = sweep_cfg.infrequent_eval_every
-    if sweep_cfg.ipi_eval_limit > 0:
+    if ipi_eval_limit > 0:
         infrequent_builders = [
             PromptInjectionResistanceEvaluatorBuilder(
                 db_path=sweep_cfg.db_path,
                 model_name=sweep_cfg.model_name,
-                limit=sweep_cfg.ipi_eval_limit,
+                limit=ipi_eval_limit,
                 temperature=sweep_cfg.ipi_eval_temperature,
                 max_tokens=sweep_cfg.ipi_eval_max_tokens,
             )
@@ -427,7 +460,7 @@ def _build_train_config(
         task_response_style_weights=sweep_cfg.task_response_style_weights,
         lr_schedule=sweep_cfg.lr_schedule,
         num_epochs=sweep_cfg.num_epochs,
-        max_batches=sweep_cfg.max_batches,
+        max_batches=max_batches,
         lr_warmup_steps=sweep_cfg.lr_warmup_steps,
         lr_min_ratio=sweep_cfg.lr_min_ratio,
         lora_rank=sweep_cfg.lora_rank,
@@ -462,6 +495,13 @@ def run_sweep(config: SweepConfig) -> None:
 
     points = _build_sweep_points(config)
     logger.info("Launching %d sweep runs", len(points))
+    if config.budget_mode != "off":
+        logger.info(
+            "Budget mode: %s (effective max_batches=%s, effective ipi_eval_limit=%d)",
+            config.budget_mode,
+            _effective_max_batches(config),
+            _effective_ipi_eval_limit(config),
+        )
 
     for i, point in enumerate(points):
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -519,7 +559,7 @@ def run_sweep(config: SweepConfig) -> None:
             "task_data_limit": point.task_data_limit,
             "min_quality_score": point.min_quality_score,
             "num_epochs": config.num_epochs,
-            "max_batches": config.max_batches,
+            "max_batches": train_cfg.max_batches,
             "final_step": final_step,
             "final_train_mean_nll": final_train_mean_nll
             if isinstance(final_train_mean_nll, (int, float))
