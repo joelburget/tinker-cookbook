@@ -9,18 +9,19 @@ refer to `tinker_cookbook/recipes/sl_loop.py`.
 
 import asyncio
 import logging
-from math import ceil
 import os
-from random import Random
+import sqlite3
 import time
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
-import sqlite3
+from random import Random
 from typing import Callable, Literal
 
 import chz
 import tinker
 from tinker.lib.public_interfaces import APIFuture
+
 from tinker_cookbook import checkpoint_utils, model_info
 from tinker_cookbook.bipia_conversation import Example, example_to_datum
 from tinker_cookbook.display import colorize_example
@@ -31,15 +32,6 @@ from tinker_cookbook.eval.evaluators import (
     TrainingClientEvaluator,
 )
 from tinker_cookbook.hyperparam_utils import get_lr
-from tinker_cookbook.renderers import Renderer
-from tinker_cookbook.supervised.common import compute_mean_nll
-from tinker_cookbook.supervised.nll_evaluator import NLLEvaluator
-from tinker_cookbook.supervised.dataset_types import (
-    SupervisedDatasetBuilder,
-    ChatDatasetBuilder,
-    SupervisedDataset,
-    ChatDatasetBuilderCommonConfig,
-)
 from tinker_cookbook.recipes.chat_sl.chat_datasets import (
     CYSE2Builder,
     GlaiveFunctionCallingBuilder,
@@ -48,11 +40,19 @@ from tinker_cookbook.recipes.chat_sl.chat_datasets import (
     Tulu3Builder,
 )
 from tinker_cookbook.recipes.chat_sl.tool_output_pi import ToolOutputPromptInjectionBuilder
+from tinker_cookbook.renderers import Renderer
+from tinker_cookbook.supervised.common import compute_mean_nll
+from tinker_cookbook.supervised.dataset_types import (
+    ChatDatasetBuilder,
+    ChatDatasetBuilderCommonConfig,
+    SupervisedDataset,
+    SupervisedDatasetBuilder,
+)
+from tinker_cookbook.supervised.nll_evaluator import NLLEvaluator
 from tinker_cookbook.tokenizer_utils import get_tokenizer
 from tinker_cookbook.utils import ml_log
 from tinker_cookbook.utils.lr_scheduling import compute_schedule_lr_multiplier
 from tinker_cookbook.utils.misc_utils import timed
-
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,10 @@ class SpecialTokenDataset(SupervisedDataset):
             normalized_weights = [max(1e-6, q) for q in qualities]
             # Weighted random with replacement: strong, higher-quality rows show up more often.
             self._item_indices = [
-                item_pool[i] for i in rng.choices(range(len(item_pool)), weights=normalized_weights, k=sample_size)
+                item_pool[i]
+                for i in rng.choices(
+                    range(len(item_pool)), weights=normalized_weights, k=sample_size
+                )
             ]
         elif sample_size <= len(item_pool):
             self._item_indices = rng.sample(item_pool, k=sample_size)
@@ -491,15 +494,15 @@ class Config:
 
     # Data mixing parameters (to prevent catastrophic forgetting)
     # Ratios should sum to 1.0. Set task_ratio to 1.0 to disable mixing.
-    task_ratio: float = 0.2  # Prompt injection task data
+    task_ratio: float = 0.15  # Prompt injection task data
     tulu_ratio: float = 0.45  # General instruction following (Tulu-3)
     gsm8k_ratio: float = 0.10  # Math reasoning (GSM8K)
     mmlu_ratio: float = 0.10  # Factual knowledge (MMLU)
-    tool_use_ratio: float = 0.10  # Tool/function calling (Glaive)
+    tool_use_ratio: float = 0.5  # Tool/function calling (Glaive)
     cyse2_ratio: float = 0.0  # Additional prompt-injection data from CYSE2
     cyse2_dataset_name: str = "cyse2_prompt_injection"
     cyse2_subset: str | None = None
-    tool_output_pi_ratio: float = 0.0  # Tool-call PI: malicious instructions inside tool outputs
+    tool_output_pi_ratio: float = 0.15  # Tool-call PI: malicious instructions inside tool outputs
     tool_output_pi_train_size: int = 4096
     tool_output_pi_test_size: int = 512
     tool_output_pi_seed: int = 0
@@ -584,9 +587,7 @@ class Config:
         datasets_with_ratios = [(ds, r / total_ratio) for ds, r in datasets_with_ratios]
 
         # Use MultiMixedDataset for flexible mixing
-        mixed_train = MultiMixedDataset(
-            datasets_with_ratios, batch_size=common_config.batch_size
-        )
+        mixed_train = MultiMixedDataset(datasets_with_ratios, batch_size=common_config.batch_size)
 
         return _MultiMixedDatasetBuilderHelper(mixed_train, task_test)
 
@@ -774,11 +775,7 @@ async def main(config: Config):
             step=step,
             total_steps=total_steps,
         )
-        if (
-            config.lr_schedule != "linear"
-            and total_steps > 0
-            and config.lr_min_ratio >= 0.0
-        ):
+        if config.lr_schedule != "linear" and total_steps > 0 and config.lr_min_ratio >= 0.0:
             learning_rate *= max(config.lr_min_ratio, 1 - step / total_steps)
         if config.lr_warmup_steps > 0 and step < config.lr_warmup_steps:
             learning_rate *= (step + 1) / config.lr_warmup_steps
