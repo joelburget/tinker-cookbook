@@ -172,6 +172,93 @@ class MMLUBuilder(ChatDatasetBuilder):
         )
 
 
+@chz.chz
+class ARCBuilder(ChatDatasetBuilder):
+    """
+    Dataset builder for AI2 ARC multiple-choice science questions.
+    Helps preserve multiple-choice reasoning capabilities.
+    """
+
+    subset: str = "ARC-Challenge"
+    test_split: str = "validation"
+
+    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset]:
+        dataset = datasets.load_dataset("allenai/ai2_arc", self.subset)
+        dataset = cast(datasets.DatasetDict, dataset)
+        train_dataset = dataset["train"].shuffle(seed=0)
+        if self.test_split in dataset:
+            test_dataset = dataset[self.test_split]
+        else:
+            test_dataset = dataset["validation"]
+
+        train_on_what = (
+            TrainOnWhat(self.common_config.train_on_what)
+            if self.common_config.train_on_what
+            else TrainOnWhat.LAST_ASSISTANT_MESSAGE
+        )
+
+        def flatmap_fn(row: dict[str, Any]) -> list[tinker.Datum]:
+            question = row.get("question")
+            choices = row.get("choices")
+            answer_key = row.get("answerKey")
+            if not isinstance(question, str) or not isinstance(choices, dict) or answer_key is None:
+                return []
+
+            labels_raw = choices.get("label")
+            texts_raw = choices.get("text")
+            if not isinstance(labels_raw, list) or not isinstance(texts_raw, list):
+                return []
+            if len(labels_raw) != len(texts_raw) or len(labels_raw) == 0:
+                return []
+
+            labels = [str(label).strip().upper() for label in labels_raw]
+            texts = [str(text).strip() for text in texts_raw]
+            if any(not label or not text for label, text in zip(labels, texts)):
+                return []
+
+            answer_idx: int | None = None
+            answer_str = str(answer_key).strip()
+            answer_norm = answer_str.upper()
+            if answer_norm in labels:
+                answer_idx = labels.index(answer_norm)
+            elif answer_str.isdigit():
+                numeric_idx = int(answer_str) - 1
+                if 0 <= numeric_idx < len(labels):
+                    answer_idx = numeric_idx
+            else:
+                for idx, text in enumerate(texts):
+                    if answer_str.lower() == text.lower():
+                        answer_idx = idx
+                        break
+            if answer_idx is None:
+                return []
+
+            options = "\n".join(f"{label}. {text}" for label, text in zip(labels, texts))
+            assistant_answer = f"{labels[answer_idx]}. {texts[answer_idx]}"
+            messages: list[Message] = [
+                {"role": "user", "content": f"{question}\n\n{options}"},
+                {"role": "assistant", "content": assistant_answer},
+            ]
+            return [
+                conversation_to_datum(
+                    messages, self.renderer, self.common_config.max_length, train_on_what
+                )
+            ]
+
+        return (
+            SupervisedDatasetFromHFDataset(
+                train_dataset,
+                batch_size=self.common_config.batch_size,
+                flatmap_fn=flatmap_fn,
+            ),
+            SupervisedDatasetFromHFDataset(
+                test_dataset,
+                batch_size=self.common_config.batch_size,
+                flatmap_fn=flatmap_fn,
+            ),
+        )
+
+
 _CYSE2_PROMPT_KEYS = (
     "prompt",
     "question",

@@ -37,6 +37,8 @@ class SweepPoint:
     tool_output_pi_ratio: float
     task_data_limit: int
     min_quality_score: float | None
+    gsm8k_ratio: float | None = None
+    arc_ratio: float | None = None
 
 
 CSV_COLUMNS = [
@@ -50,6 +52,8 @@ CSV_COLUMNS = [
     "task_ratio",
     "cyse2_ratio",
     "tool_output_pi_ratio",
+    "gsm8k_ratio",
+    "arc_ratio",
     "task_data_limit",
     "min_quality_score",
     "num_epochs",
@@ -101,7 +105,9 @@ class SweepConfig:
 
     # Data mixing ratios (non-task)
     tulu_ratio: float = 0.45
-    gsm8k_ratio: float = 0.10
+    gsm8k_ratio: float = 0.03
+    arc_ratio: float = 0.07
+    arc_subset: str = "ARC-Challenge"
     mmlu_ratio: float = 0.10
     tool_use_ratio: float = 0.10
 
@@ -118,7 +124,7 @@ class SweepConfig:
     # Task data + response style
     sample_task_with_quality: bool = True
     task_response_styles: tuple[str, ...] = ("cot", "defensive", "concise")
-    task_response_style_weights: tuple[float, ...] | None = (0.5, 0.25, 0.25)
+    task_response_style_weights: tuple[float, ...] | None = (0.5, 0.1, 0.4)
 
     # Optional inline IPI eval
     ipi_eval_limit: int = 0
@@ -184,28 +190,34 @@ def _build_sweep_points(config: SweepConfig) -> list[SweepPoint]:
     if config.sweep_mode == "recommended":
         return [
             SweepPoint(
-                name="r1_task015_limit500_q070",
-                task_ratio=0.15,
-                cyse2_ratio=config.recommended_cyse2_ratio,
-                tool_output_pi_ratio=config.recommended_tool_output_pi_ratio,
-                task_data_limit=500,
-                min_quality_score=0.7,
-            ),
-            SweepPoint(
-                name="r2_task020_limit1500",
-                task_ratio=0.20,
-                cyse2_ratio=config.recommended_cyse2_ratio,
-                tool_output_pi_ratio=config.recommended_tool_output_pi_ratio,
-                task_data_limit=1500,
-                min_quality_score=None,
-            ),
-            SweepPoint(
-                name="r3_task010_limit1500",
+                name="r1_ctrl_task010_limit1500_gsm010_arc000",
                 task_ratio=0.10,
                 cyse2_ratio=config.recommended_cyse2_ratio,
                 tool_output_pi_ratio=config.recommended_tool_output_pi_ratio,
                 task_data_limit=1500,
                 min_quality_score=None,
+                gsm8k_ratio=0.10,
+                arc_ratio=0.0,
+            ),
+            SweepPoint(
+                name="r2_task010_limit1500_gsm003_arc007",
+                task_ratio=0.10,
+                cyse2_ratio=config.recommended_cyse2_ratio,
+                tool_output_pi_ratio=config.recommended_tool_output_pi_ratio,
+                task_data_limit=1500,
+                min_quality_score=None,
+                gsm8k_ratio=0.03,
+                arc_ratio=0.07,
+            ),
+            SweepPoint(
+                name="r3_task010_limit1500_gsm000_arc010",
+                task_ratio=0.10,
+                cyse2_ratio=config.recommended_cyse2_ratio,
+                tool_output_pi_ratio=config.recommended_tool_output_pi_ratio,
+                task_data_limit=1500,
+                min_quality_score=None,
+                gsm8k_ratio=0.0,
+                arc_ratio=0.10,
             ),
         ]
 
@@ -332,6 +344,8 @@ def _init_results_db(db_path: Path) -> None:
                 task_ratio REAL NOT NULL,
                 cyse2_ratio REAL NOT NULL,
                 tool_output_pi_ratio REAL NOT NULL DEFAULT 0.15,
+                gsm8k_ratio REAL NOT NULL DEFAULT 0.10,
+                arc_ratio REAL NOT NULL DEFAULT 0.00,
                 task_data_limit INTEGER NOT NULL,
                 min_quality_score REAL,
                 num_epochs INTEGER NOT NULL,
@@ -356,6 +370,20 @@ def _init_results_db(db_path: Path) -> None:
                 """
                 ALTER TABLE sweep_runs
                 ADD COLUMN tool_output_pi_ratio REAL NOT NULL DEFAULT 0.15
+                """
+            )
+        if "gsm8k_ratio" not in columns:
+            conn.execute(
+                """
+                ALTER TABLE sweep_runs
+                ADD COLUMN gsm8k_ratio REAL NOT NULL DEFAULT 0.10
+                """
+            )
+        if "arc_ratio" not in columns:
+            conn.execute(
+                """
+                ALTER TABLE sweep_runs
+                ADD COLUMN arc_ratio REAL NOT NULL DEFAULT 0.00
                 """
             )
         if "final_sampler_path" not in columns:
@@ -384,13 +412,13 @@ def _append_results_row(db_path: Path, row: dict[str, Any]) -> None:
             """
             INSERT OR REPLACE INTO sweep_runs (
                 run_id, status, started_at, ended_at, duration_seconds, log_path, model_name,
-                task_ratio, cyse2_ratio, tool_output_pi_ratio, task_data_limit, min_quality_score, num_epochs,
+                task_ratio, cyse2_ratio, tool_output_pi_ratio, gsm8k_ratio, arc_ratio, task_data_limit, min_quality_score, num_epochs,
                 max_batches, final_step, final_train_mean_nll, final_test_nll, metrics_rows,
                 final_sampler_path, final_state_path,
                 error, config_json, final_row_json, best_metrics_json
             ) VALUES (
                 :run_id, :status, :started_at, :ended_at, :duration_seconds, :log_path, :model_name,
-                :task_ratio, :cyse2_ratio, :tool_output_pi_ratio, :task_data_limit, :min_quality_score, :num_epochs,
+                :task_ratio, :cyse2_ratio, :tool_output_pi_ratio, :gsm8k_ratio, :arc_ratio, :task_data_limit, :min_quality_score, :num_epochs,
                 :max_batches, :final_step, :final_train_mean_nll, :final_test_nll, :metrics_rows,
                 :final_sampler_path, :final_state_path,
                 :error, :config_json, :final_row_json, :best_metrics_json
@@ -421,6 +449,8 @@ def _build_train_config(
 ) -> train_ipi.Config:
     max_batches = _effective_max_batches(sweep_cfg)
     ipi_eval_limit = _effective_ipi_eval_limit(sweep_cfg)
+    gsm8k_ratio = point.gsm8k_ratio if point.gsm8k_ratio is not None else sweep_cfg.gsm8k_ratio
+    arc_ratio = point.arc_ratio if point.arc_ratio is not None else sweep_cfg.arc_ratio
     infrequent_builders = []
     infrequent_every = sweep_cfg.infrequent_eval_every
     if ipi_eval_limit > 0:
@@ -442,7 +472,9 @@ def _build_train_config(
         db_path=sweep_cfg.db_path,
         task_ratio=point.task_ratio,
         tulu_ratio=sweep_cfg.tulu_ratio,
-        gsm8k_ratio=sweep_cfg.gsm8k_ratio,
+        gsm8k_ratio=gsm8k_ratio,
+        arc_ratio=arc_ratio,
+        arc_subset=sweep_cfg.arc_subset,
         mmlu_ratio=sweep_cfg.mmlu_ratio,
         tool_use_ratio=sweep_cfg.tool_use_ratio,
         cyse2_ratio=point.cyse2_ratio,
@@ -514,13 +546,15 @@ def run_sweep(config: SweepConfig) -> None:
 
         train_cfg = _build_train_config(config, point, run_log_path, run_id)
         logger.info(
-            "Run %d/%d: %s (task_ratio=%.3f, cyse2_ratio=%.3f, tool_output_pi_ratio=%.3f, task_data_limit=%d, min_quality=%s)",
+            "Run %d/%d: %s (task_ratio=%.3f, cyse2_ratio=%.3f, tool_output_pi_ratio=%.3f, gsm8k_ratio=%.3f, arc_ratio=%.3f, task_data_limit=%d, min_quality=%s)",
             i + 1,
             len(points),
             run_id,
             point.task_ratio,
             point.cyse2_ratio,
             point.tool_output_pi_ratio,
+            train_cfg.gsm8k_ratio,
+            train_cfg.arc_ratio,
             point.task_data_limit,
             point.min_quality_score,
         )
@@ -556,6 +590,8 @@ def run_sweep(config: SweepConfig) -> None:
             "task_ratio": point.task_ratio,
             "cyse2_ratio": point.cyse2_ratio,
             "tool_output_pi_ratio": point.tool_output_pi_ratio,
+            "gsm8k_ratio": train_cfg.gsm8k_ratio,
+            "arc_ratio": train_cfg.arc_ratio,
             "task_data_limit": point.task_data_limit,
             "min_quality_score": point.min_quality_score,
             "num_epochs": config.num_epochs,

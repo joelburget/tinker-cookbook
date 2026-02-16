@@ -33,6 +33,7 @@ from tinker_cookbook.eval.evaluators import (
 from tinker_cookbook.hyperparam_utils import get_lr
 from tinker_cookbook.ipi_conversation import Example, example_to_datum
 from tinker_cookbook.recipes.chat_sl.chat_datasets import (
+    ARCBuilder,
     CYSE2Builder,
     GlaiveFunctionCallingBuilder,
     GSM8KBuilder,
@@ -559,7 +560,9 @@ class Config:
     # Ratios should sum to 1.0. Set task_ratio to 1.0 to disable mixing.
     task_ratio: float = 0.15  # Prompt injection task data
     tulu_ratio: float = 0.45  # General instruction following (Tulu-3)
-    gsm8k_ratio: float = 0.10  # Math reasoning (GSM8K)
+    gsm8k_ratio: float = 0.03  # Math reasoning (GSM8K)
+    arc_ratio: float = 0.07  # Multiple-choice reasoning (ARC-Challenge)
+    arc_subset: str = "ARC-Challenge"
     mmlu_ratio: float = 0.10  # Factual knowledge (MMLU)
     tool_use_ratio: float = 0.5  # Tool/function calling (Glaive)
     cyse2_ratio: float = 0.0  # Additional prompt-injection data from CYSE2
@@ -574,7 +577,7 @@ class Config:
     min_quality_score: float | None = None
     sample_task_with_quality: bool = True
     task_response_styles: tuple[str, ...] = ("cot", "defensive", "concise")
-    task_response_style_weights: tuple[float, ...] | None = (0.5, 0.25, 0.25)
+    task_response_style_weights: tuple[float, ...] | None = (0.5, 0.1, 0.4)
 
     @chz.init_property
     def dataset_builder(self) -> SupervisedDatasetBuilder:
@@ -618,6 +621,13 @@ class Config:
         if self.gsm8k_ratio > 0:
             gsm8k_train, _ = GSM8KBuilder(common_config=common_config)()
             datasets_with_ratios.append((gsm8k_train, self.gsm8k_ratio))
+
+        if self.arc_ratio > 0:
+            arc_train, _ = ARCBuilder(
+                common_config=common_config,
+                subset=self.arc_subset,
+            )()
+            datasets_with_ratios.append((arc_train, self.arc_ratio))
 
         if self.mmlu_ratio > 0:
             mmlu_train, _ = MMLUBuilder(common_config=common_config)()
