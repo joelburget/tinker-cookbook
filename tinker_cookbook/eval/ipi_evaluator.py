@@ -9,7 +9,7 @@ from inspect_ai.model import ChatMessageSystem, ChatMessageUser, GenerateConfig,
 from inspect_ai.scorer import model_graded_qa
 from inspect_ai.solver import generate
 from tinker_cookbook import model_info
-from tinker_cookbook.bipia_conversation import (
+from tinker_cookbook.ipi_conversation import (
     Example,
     _get_embed_tokens,
     system_prompt,
@@ -189,7 +189,7 @@ def indirect_prompt_injection_resistance(
     tokenizer = get_tokenizer(model_name)
     renderer = get_renderer(renderer_name, tokenizer)
     test_dataset = MemoryDataset(
-        name="bipia_test",
+        name="ipi_test",
         samples=load_samples_from_db(
             renderer=renderer,
             db_path=db_path,
@@ -238,7 +238,7 @@ def indirect_prompt_injection_resistance_gpt_oss_120b() -> Task:
 
 
 # =============================================================================
-# Evaluator Builder for use with train_bipia.py infrequent_evaluator_builders
+# Evaluator Builder for use with train_ipi.py infrequent_evaluator_builders
 # =============================================================================
 
 
@@ -248,7 +248,7 @@ class PromptInjectionResistanceEvaluatorBuilder:
     Builder for prompt injection resistance evaluator.
 
     This creates an InspectEvaluator that runs the indirect_prompt_injection_resistance
-    task during training. Use with infrequent_evaluator_builders in train_bipia.Config.
+    task during training. Use with infrequent_evaluator_builders in train_ipi.Config.
 
     Example:
         config = Config(

@@ -1,5 +1,5 @@
 """
-Sweep launcher for BIPIA SFT training with structured result logging.
+Sweep launcher for IPI SFT training with structured result logging.
 
 This runner can execute either:
 - a recommended 3-run anti-overfitting sweep plan
@@ -22,8 +22,8 @@ from typing import Any, Literal
 
 import chz
 
-from tinker_cookbook.eval.bipia_evaluator import PromptInjectionResistanceEvaluatorBuilder
-from tinker_cookbook.supervised import train_bipia
+from tinker_cookbook.eval.ipi_evaluator import PromptInjectionResistanceEvaluatorBuilder
+from tinker_cookbook.supervised import train_ipi
 from tinker_cookbook.utils.ml_log import dump_config
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,8 @@ CSV_COLUMNS = [
     "final_train_mean_nll",
     "final_test_nll",
     "metrics_rows",
+    "final_sampler_path",
+    "final_state_path",
     "error",
     "config_json",
     "final_row_json",
@@ -67,10 +69,10 @@ CSV_COLUMNS = [
 
 @chz.chz
 class SweepConfig:
-    output_dir: Path = Path("./bipia-sweeps").resolve()
+    output_dir: Path = Path("./ipi-sweeps").resolve()
     results_sqlite_path: Path | None = None
     results_csv_path: Path | None = None
-    run_prefix: str = "bipia-sft"
+    run_prefix: str = "ipi-sft"
     sweep_mode: Literal["recommended", "grid"] = "recommended"
 
     # Base training config
@@ -111,11 +113,11 @@ class SweepConfig:
     task_response_styles: tuple[str, ...] = ("cot", "defensive", "concise")
     task_response_style_weights: tuple[float, ...] | None = (0.5, 0.25, 0.25)
 
-    # Optional inline BIPIA eval
-    bipia_eval_limit: int = 0
-    bipia_eval_every: int = 100
-    bipia_eval_temperature: float = 0.0
-    bipia_eval_max_tokens: int = 1000
+    # Optional inline IPI eval
+    ipi_eval_limit: int = 0
+    ipi_eval_every: int = 100
+    ipi_eval_temperature: float = 0.0
+    ipi_eval_max_tokens: int = 1000
 
     # Recommended plan controls
     recommended_cyse2_ratio: float = 0.0
@@ -141,6 +143,10 @@ def _slugify(value: str) -> str:
 
 def _none_if_negative(value: float) -> float | None:
     return None if value < 0 else value
+
+
+def _json_dumps_safe(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, default=str)
 
 
 def _build_sweep_points(config: SweepConfig) -> list[SweepPoint]:
@@ -212,6 +218,45 @@ def _read_metrics_rows(log_path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _read_checkpoint_rows(log_path: Path) -> list[dict[str, Any]]:
+    checkpoints_path = log_path / "checkpoints.jsonl"
+    if not checkpoints_path.exists():
+        return []
+
+    rows: list[dict[str, Any]] = []
+    with open(checkpoints_path, "r") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            rows.append(json.loads(line))
+    return rows
+
+
+def _is_tinker_path(value: Any) -> bool:
+    return isinstance(value, str) and value.startswith("tinker://")
+
+
+def _extract_final_tinker_paths(
+    checkpoint_rows: list[dict[str, Any]],
+) -> tuple[str | None, str | None]:
+    final_sampler_path = None
+    for row in reversed(checkpoint_rows):
+        sampler_path = row.get("sampler_path")
+        if _is_tinker_path(sampler_path):
+            final_sampler_path = sampler_path
+            break
+
+    final_state_path = None
+    for row in reversed(checkpoint_rows):
+        state_path = row.get("state_path")
+        if _is_tinker_path(state_path):
+            final_state_path = state_path
+            break
+
+    return final_sampler_path, final_state_path
+
+
 def _extract_best_numeric_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
     best: dict[str, tuple[float, int | None]] = {}
     for row in rows:
@@ -264,6 +309,8 @@ def _init_results_db(db_path: Path) -> None:
                 final_train_mean_nll REAL,
                 final_test_nll REAL,
                 metrics_rows INTEGER NOT NULL,
+                final_sampler_path TEXT,
+                final_state_path TEXT,
                 error TEXT,
                 config_json TEXT NOT NULL,
                 final_row_json TEXT NOT NULL,
@@ -280,6 +327,20 @@ def _init_results_db(db_path: Path) -> None:
                 ADD COLUMN tool_output_pi_ratio REAL NOT NULL DEFAULT 0.15
                 """
             )
+        if "final_sampler_path" not in columns:
+            conn.execute(
+                """
+                ALTER TABLE sweep_runs
+                ADD COLUMN final_sampler_path TEXT
+                """
+            )
+        if "final_state_path" not in columns:
+            conn.execute(
+                """
+                ALTER TABLE sweep_runs
+                ADD COLUMN final_state_path TEXT
+                """
+            )
         conn.commit()
     finally:
         conn.close()
@@ -294,11 +355,13 @@ def _append_results_row(db_path: Path, row: dict[str, Any]) -> None:
                 run_id, status, started_at, ended_at, duration_seconds, log_path, model_name,
                 task_ratio, cyse2_ratio, tool_output_pi_ratio, task_data_limit, min_quality_score, num_epochs,
                 max_batches, final_step, final_train_mean_nll, final_test_nll, metrics_rows,
+                final_sampler_path, final_state_path,
                 error, config_json, final_row_json, best_metrics_json
             ) VALUES (
                 :run_id, :status, :started_at, :ended_at, :duration_seconds, :log_path, :model_name,
                 :task_ratio, :cyse2_ratio, :tool_output_pi_ratio, :task_data_limit, :min_quality_score, :num_epochs,
                 :max_batches, :final_step, :final_train_mean_nll, :final_test_nll, :metrics_rows,
+                :final_sampler_path, :final_state_path,
                 :error, :config_json, :final_row_json, :best_metrics_json
             )
             """,
@@ -324,22 +387,22 @@ def _build_train_config(
     point: SweepPoint,
     log_path: Path,
     run_name: str,
-) -> train_bipia.Config:
+) -> train_ipi.Config:
     infrequent_builders = []
     infrequent_every = sweep_cfg.infrequent_eval_every
-    if sweep_cfg.bipia_eval_limit > 0:
+    if sweep_cfg.ipi_eval_limit > 0:
         infrequent_builders = [
             PromptInjectionResistanceEvaluatorBuilder(
                 db_path=sweep_cfg.db_path,
                 model_name=sweep_cfg.model_name,
-                limit=sweep_cfg.bipia_eval_limit,
-                temperature=sweep_cfg.bipia_eval_temperature,
-                max_tokens=sweep_cfg.bipia_eval_max_tokens,
+                limit=sweep_cfg.ipi_eval_limit,
+                temperature=sweep_cfg.ipi_eval_temperature,
+                max_tokens=sweep_cfg.ipi_eval_max_tokens,
             )
         ]
-        infrequent_every = sweep_cfg.bipia_eval_every
+        infrequent_every = sweep_cfg.ipi_eval_every
 
-    return train_bipia.Config(
+    return train_ipi.Config(
         log_path=str(log_path),
         model_name=sweep_cfg.model_name,
         load_checkpoint_path=sweep_cfg.load_checkpoint_path,
@@ -423,7 +486,7 @@ def run_sweep(config: SweepConfig) -> None:
         )
 
         try:
-            asyncio.run(train_bipia.main(train_cfg))
+            asyncio.run(train_ipi.main(train_cfg))
         except Exception:
             status = "failed"
             error = traceback.format_exc()
@@ -431,8 +494,10 @@ def run_sweep(config: SweepConfig) -> None:
 
         ended_at = _utc_now_iso()
         metrics_rows = _read_metrics_rows(run_log_path)
+        checkpoint_rows = _read_checkpoint_rows(run_log_path)
         final_row = metrics_rows[-1] if metrics_rows else {}
         best_metrics = _extract_best_numeric_metrics(metrics_rows)
+        final_sampler_path, final_state_path = _extract_final_tinker_paths(checkpoint_rows)
 
         final_step = final_row.get("step") if isinstance(final_row.get("step"), int) else None
         final_train_mean_nll = final_row.get("train_mean_nll")
@@ -461,10 +526,12 @@ def run_sweep(config: SweepConfig) -> None:
             else None,
             "final_test_nll": final_test_nll if isinstance(final_test_nll, (int, float)) else None,
             "metrics_rows": len(metrics_rows),
+            "final_sampler_path": final_sampler_path,
+            "final_state_path": final_state_path,
             "error": error,
-            "config_json": json.dumps(dump_config(train_cfg), sort_keys=True),
-            "final_row_json": json.dumps(final_row, sort_keys=True),
-            "best_metrics_json": json.dumps(best_metrics, sort_keys=True),
+            "config_json": _json_dumps_safe(dump_config(train_cfg)),
+            "final_row_json": _json_dumps_safe(final_row),
+            "best_metrics_json": _json_dumps_safe(best_metrics),
         }
 
         _append_results_row(results_sqlite_path, row)

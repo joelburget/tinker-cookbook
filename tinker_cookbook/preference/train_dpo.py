@@ -15,9 +15,9 @@ import tinker
 import torch
 import torch.nn.functional as F
 from tinker_cookbook import checkpoint_utils, model_info
-from tinker_cookbook.bipia_conversation import example_to_dpo_data
+from tinker_cookbook.ipi_conversation import example_to_dpo_data
 from tinker_cookbook.eval.evaluators import Evaluator, EvaluatorBuilder
-from tinker_cookbook.supervised.train_bipia import SpecialTokenDataset, run_evals
+from tinker_cookbook.supervised.train_ipi import SpecialTokenDataset, run_evals
 from tinker_cookbook.supervised.dataset_types import (
     ChatDatasetBuilder,
     ChatDatasetBuilderCommonConfig,

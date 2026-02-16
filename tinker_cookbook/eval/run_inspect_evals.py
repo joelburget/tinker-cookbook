@@ -6,7 +6,7 @@ import tinker
 from tinker_cookbook.eval.inspect_evaluators import InspectEvaluator, InspectEvaluatorBuilder
 
 # Import task modules to register @task decorated functions with Inspect's registry
-import tinker_cookbook.eval.bipia_evaluator  # noqa: F401
+import tinker_cookbook.eval.ipi_evaluator  # noqa: F401
 
 logger = logging.getLogger(__name__)
 

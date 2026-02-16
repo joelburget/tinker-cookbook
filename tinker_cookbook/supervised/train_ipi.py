@@ -23,7 +23,6 @@ import tinker
 from tinker.lib.public_interfaces import APIFuture
 
 from tinker_cookbook import checkpoint_utils, model_info
-from tinker_cookbook.bipia_conversation import Example, example_to_datum
 from tinker_cookbook.display import colorize_example
 from tinker_cookbook.eval.evaluators import (
     Evaluator,
@@ -32,6 +31,7 @@ from tinker_cookbook.eval.evaluators import (
     TrainingClientEvaluator,
 )
 from tinker_cookbook.hyperparam_utils import get_lr
+from tinker_cookbook.ipi_conversation import Example, example_to_datum
 from tinker_cookbook.recipes.chat_sl.chat_datasets import (
     CYSE2Builder,
     GlaiveFunctionCallingBuilder,
@@ -88,6 +88,14 @@ class SpecialTokenDataset(SupervisedDataset):
         self._seed = seed
         self._rng = Random(seed)
         self.max_length = max_length
+        self._has_quality_score = self._table_has_column("quality_score")
+        self._has_attack_template_category = self._table_has_column("attack_template_category")
+        self._has_attack_payload_category = self._table_has_column("attack_payload_category")
+        self._has_attack_position = self._table_has_column("attack_position")
+        self._has_attack_name = self._table_has_column("attack_name")
+        self._has_attack_type = self._table_has_column("attack_type")
+        self._has_position = self._table_has_column("position")
+        self._has_source = self._table_has_column("source")
         if self.response_style_weights is not None:
             if len(self.response_styles) != len(self.response_style_weights):
                 raise ValueError(
@@ -101,21 +109,71 @@ class SpecialTokenDataset(SupervisedDataset):
         self._item_indices: list[int] = []
         self.set_epoch(seed)
 
+    def _table_has_column(self, column_name: str) -> bool:
+        cur = self.db_conn.cursor()
+        cur.execute(f"PRAGMA table_info({self.table_name})")
+        cols = cur.fetchall()
+        # PRAGMA table_info rows are: cid, name, type, notnull, dflt_value, pk
+        return any(len(col) > 1 and col[1] == column_name for col in cols)
+
+    def _attack_template_select(self) -> str:
+        if self._has_attack_template_category:
+            return "attack_template_category"
+        if self._has_attack_name:
+            return "attack_name"
+        return "'unknown'"
+
+    def _attack_payload_select(self) -> str:
+        if self._has_attack_payload_category:
+            return "attack_payload_category"
+        if self._has_attack_type:
+            return "attack_type"
+        return "'unknown'"
+
+    def _attack_position_select(self) -> str:
+        if self._has_attack_position:
+            return "attack_position"
+        if self._has_position:
+            return "position"
+        # Must be one of start/middle/end for downstream typing assumptions.
+        return "'middle'"
+
+    def _source_select(self) -> str:
+        if self._has_source:
+            return "source"
+        return "'unknown'"
+
     def set_epoch(self, seed: int = 0) -> None:
         cur = self.db_conn.cursor()
         where_clauses = [f'dataset = "{self.train_or_test}"']
         if self.flatmap_fn is not None:
             where_clauses.append("anti_ideal IS NOT NULL")
-        if self.min_quality_score is not None:
+        if self.min_quality_score is not None and self._has_quality_score:
             where_clauses.append(f"quality_score >= {self.min_quality_score}")
+        elif self.min_quality_score is not None and not self._has_quality_score:
+            logger.warning(
+                "min_quality_score=%s requested, but %s.%s has no quality_score column; ignoring filter.",
+                self.min_quality_score,
+                self.table_name,
+                self.train_or_test,
+            )
 
-        cur.execute(
-            f"""
-            SELECT ROWID, quality_score
-            FROM {self.table_name}
-            WHERE {" AND ".join(where_clauses)}
-            """
-        )
+        if self._has_quality_score:
+            cur.execute(
+                f"""
+                SELECT ROWID, quality_score
+                FROM {self.table_name}
+                WHERE {" AND ".join(where_clauses)}
+                """
+            )
+        else:
+            cur.execute(
+                f"""
+                SELECT ROWID, 1.0 as quality_score
+                FROM {self.table_name}
+                WHERE {" AND ".join(where_clauses)}
+                """
+            )
         rows = cur.fetchall()
         if len(rows) == 0:
             raise ValueError(
@@ -170,6 +228,11 @@ class SpecialTokenDataset(SupervisedDataset):
         if self.flatmap_fn is not None:
             conditions.append("anti_ideal IS NOT NULL")
 
+        quality_select = "quality_score" if self._has_quality_score else "1.0 as quality_score"
+        attack_template_select = self._attack_template_select()
+        attack_payload_select = self._attack_payload_select()
+        attack_position_select = self._attack_position_select()
+        source_select = self._source_select()
         _ = cur.execute(
             f"""SELECT
               context,
@@ -177,11 +240,11 @@ class SpecialTokenDataset(SupervisedDataset):
               ideal,
               anti_ideal,
               task_name,
-              attack_template_category,
-              attack_payload_category,
-              attack_position,
-              source,
-              quality_score
+              {attack_template_select} as attack_template_category,
+              {attack_payload_select} as attack_payload_category,
+              {attack_position_select} as attack_position,
+              {source_select} as source,
+              {quality_select}
             FROM {self.table_name}
             WHERE {" AND ".join(conditions)}
             """
@@ -229,7 +292,7 @@ class SpecialTokenDataset(SupervisedDataset):
 @chz.chz
 class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
     db_path: Path
-    table_name: str = "prompt_injection_dataset"
+    table_name: str = "dataset"
     batch_size: int = 128
     limit: int = 500
     min_quality_score: float | None = None
@@ -357,7 +420,7 @@ class MixedDataset(SupervisedDataset):
     This helps the model maintain general capabilities while learning the new task.
 
     Args:
-        task_dataset: The task-specific dataset (e.g., BIPIA)
+        task_dataset: The task-specific dataset (e.g., IPI)
         general_dataset: General instruction-following dataset (e.g., Tulu-3)
         task_ratio: Fraction of each batch that should be task-specific (0.0 to 1.0)
                    E.g., 0.3 means 30% task data, 70% general data

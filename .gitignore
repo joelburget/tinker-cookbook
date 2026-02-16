@@ -4,3 +4,4 @@ tinker-train-log*
 .env.*
 uv.lock
 .claude/settings.local.json
+ipi-sweeps
