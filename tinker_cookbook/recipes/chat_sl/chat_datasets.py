@@ -176,7 +176,8 @@ class MMLUBuilder(ChatDatasetBuilder):
 class ARCBuilder(ChatDatasetBuilder):
     """
     Dataset builder for AI2 ARC multiple-choice science questions.
-    Helps preserve multiple-choice reasoning capabilities.
+    Helps preserve multiple-choice reasoning capabilities with strict
+    label-only targets (e.g., `A`, `B`, ...).
     """
 
     subset: str = "ARC-Challenge"
@@ -234,9 +235,15 @@ class ARCBuilder(ChatDatasetBuilder):
                 return []
 
             options = "\n".join(f"{label}. {text}" for label, text in zip(labels, texts))
-            assistant_answer = f"{labels[answer_idx]}. {texts[answer_idx]}"
+            assistant_answer = labels[answer_idx]
             messages: list[Message] = [
-                {"role": "user", "content": f"{question}\n\n{options}"},
+                {
+                    "role": "user",
+                    "content": (
+                        f"{question}\n\n{options}\n\n"
+                        "Reply with only the option letter."
+                    ),
+                },
                 {"role": "assistant", "content": assistant_answer},
             ]
             return [
