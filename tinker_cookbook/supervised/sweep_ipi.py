@@ -77,6 +77,7 @@ class SweepConfig:
     results_sqlite_path: Path | None = None
     results_csv_path: Path | None = None
     run_prefix: str = "ipi-sft"
+    preset: Literal["none", "gpt_oss_120b"] = "none"
     sweep_mode: Literal["recommended", "grid"] = "recommended"
     budget_mode: Literal["off", "cheap", "medium", "full"] = "off"
 
@@ -143,6 +144,23 @@ class SweepConfig:
     grid_task_data_limits: tuple[int, ...] = (500, 1500)
     # Use negative values to represent "None" for CLI convenience.
     grid_min_quality_scores: tuple[float, ...] = (0.7, -1.0)
+
+
+def _apply_preset(config: SweepConfig) -> SweepConfig:
+    if config.preset == "none":
+        return config
+
+    if config.preset == "gpt_oss_120b":
+        # Keep sweep structure identical by default; only switch model + naming so
+        # Qwen and GPT-OSS sweeps are directly comparable.
+        run_prefix = "ipi-sft-gptoss" if config.run_prefix == "ipi-sft" else config.run_prefix
+        return chz.replace(
+            config,
+            model_name="openai/gpt-oss-120b",
+            run_prefix=run_prefix,
+        )
+
+    return config
 
 
 def _utc_now_iso() -> str:
@@ -510,6 +528,14 @@ def _build_train_config(
 
 def run_sweep(config: SweepConfig) -> None:
     logging.basicConfig(level=logging.INFO)
+    config = _apply_preset(config)
+    if config.preset != "none":
+        logger.info(
+            "Applying preset=%s (model_name=%s, run_prefix=%s)",
+            config.preset,
+            config.model_name,
+            config.run_prefix,
+        )
 
     output_dir = config.output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
