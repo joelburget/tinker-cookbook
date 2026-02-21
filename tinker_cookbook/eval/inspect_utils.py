@@ -6,6 +6,7 @@ run_inspect_evals.py and inspect_evaluator.py to avoid code duplication.
 """
 
 import logging
+import json
 import time
 from typing import Sequence
 
@@ -19,6 +20,7 @@ from inspect_ai.model import ModelAPI as InspectAIModelAPI
 from inspect_ai.model import ModelOutput as InspectAIModelOutput
 from inspect_ai.model import ModelUsage as InspectAIModelUsage
 from inspect_ai.model._registry import modelapi_register
+from inspect_ai.tool import ToolCall as InspectAIToolCall
 from inspect_ai.tool import ToolChoice as InspectAIToolChoice
 from inspect_ai.tool import ToolInfo as InspectAIToolInfo
 from termcolor import colored
@@ -53,6 +55,81 @@ def convert_inspect_messages(messages: list[InspectAIChatMessage]) -> list[rende
     return [
         renderers.Message(role=m.role, content=assert_string(m.content).strip()) for m in messages
     ]
+
+
+def _convert_inspect_tools(tools: list[InspectAIToolInfo]) -> list[renderers.ToolSpec]:
+    out: list[renderers.ToolSpec] = []
+    for tool in tools:
+        out.append(
+            renderers.ToolSpec(
+                name=tool.name,
+                description=tool.description,
+                parameters=tool.parameters.model_dump(exclude_none=True),
+            )
+        )
+    return out
+
+
+def _convo_with_tools(
+    renderer: renderers.Renderer,
+    convo: list[renderers.Message],
+    tools: list[InspectAIToolInfo],
+) -> list[renderers.Message]:
+    if not tools:
+        return convo
+
+    renderer_tools = _convert_inspect_tools(tools)
+    system_prompt = ""
+    remaining = convo
+    if convo and convo[0]["role"] == "system":
+        system_prompt = str(convo[0]["content"])
+        remaining = convo[1:]
+
+    try:
+        prefix = renderer.create_conversation_prefix_with_tools(
+            tools=renderer_tools,
+            system_prompt=system_prompt,
+        )
+        return prefix + remaining
+    except NotImplementedError:
+        logger.warning(
+            "Renderer %s does not implement create_conversation_prefix_with_tools; "
+            "continuing without tool schemas.",
+            type(renderer).__name__,
+        )
+        return convo
+
+
+def _to_inspect_tool_calls(
+    message: renderers.Message,
+) -> list[InspectAIToolCall] | None:
+    tool_calls = message.get("tool_calls")
+    if not tool_calls:
+        return None
+
+    converted: list[InspectAIToolCall] = []
+    for idx, tool_call in enumerate(tool_calls):
+        args: dict = {}
+        parse_error: str | None = None
+        try:
+            parsed_args = json.loads(tool_call.function.arguments)
+            if isinstance(parsed_args, dict):
+                args = parsed_args
+            else:
+                parse_error = "Tool arguments must decode to a JSON object"
+        except json.JSONDecodeError as e:
+            parse_error = f"Invalid JSON arguments: {e}"
+
+        converted.append(
+            InspectAIToolCall(
+                id=tool_call.id or f"call_{idx}",
+                function=tool_call.function.name,
+                arguments=args,
+                parse_error=parse_error,
+            )
+        )
+
+    return converted
 
 
 class InspectAPIFromTinkerSampling(InspectAIModelAPI):
@@ -110,6 +187,7 @@ class InspectAPIFromTinkerSampling(InspectAIModelAPI):
         if config.system_message:
             input = [ChatMessageSystem(content=config.system_message)] + input
         convo = convert_inspect_messages(input)
+        convo = _convo_with_tools(self.renderer, convo, tools)
         prompt = self.renderer.build_generation_prompt(convo)
         num_responses = 1 if config.num_choices is None else config.num_choices
         sampling_params = tinker.SamplingParams(
@@ -140,14 +218,18 @@ class InspectAPIFromTinkerSampling(InspectAIModelAPI):
         parsed_responses = [
             self.renderer.parse_response(r.tokens)[0] for r in sampled_token_sequences
         ]
-        responses_text: list[str] = [renderers.get_text_content(r) for r in parsed_responses]
-        all_choices = [
-            InspectAIModelOutputChoice(
-                message=InspectAIChatMessageAssistant(content=r, model=self.model_name),
-                stop_reason="stop",
+        all_choices: list[InspectAIModelOutputChoice] = []
+        for parsed in parsed_responses:
+            all_choices.append(
+                InspectAIModelOutputChoice(
+                    message=InspectAIChatMessageAssistant(
+                        content=renderers.get_text_content(parsed),
+                        tool_calls=_to_inspect_tool_calls(parsed),
+                        model=self.model_name,
+                    ),
+                    stop_reason="stop",
+                )
             )
-            for r in responses_text
-        ]
         usage = get_model_usage(prompt.to_ints(), sampled_token_sequences)
 
         return InspectAIModelOutput(
