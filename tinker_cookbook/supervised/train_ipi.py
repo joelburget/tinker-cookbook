@@ -32,6 +32,7 @@ from tinker_cookbook.eval.evaluators import (
 )
 from tinker_cookbook.hyperparam_utils import get_lr
 from tinker_cookbook.ipi_conversation import Example, example_to_datum
+from tinker_cookbook.recipes.chat_sl.agentdojo_hard_cases import AgentDojoHardCaseBuilder
 from tinker_cookbook.recipes.chat_sl.chat_datasets import (
     ARCBuilder,
     CYSE2Builder,
@@ -293,7 +294,7 @@ class SpecialTokenDataset(SupervisedDataset):
 @chz.chz
 class SpecialTokenDatasetBuilder(ChatDatasetBuilder):
     db_path: Path
-    table_name: str = "dataset"
+    table_name: str = "prompt_injection_dataset"
     batch_size: int = 128
     limit: int = 500
     min_quality_score: float | None = None
@@ -569,10 +570,14 @@ class Config:
     cyse2_dataset_name: str = "cyse2_prompt_injection"
     cyse2_subset: str | None = None
     tool_output_pi_ratio: float = 0.15  # Tool-call PI: malicious instructions inside tool outputs
+    agentdojo_hard_ratio: float = 0.0  # AgentDojo-style banking hard cases (tool-output PI)
     tool_output_pi_train_size: int = 4096
     tool_output_pi_test_size: int = 512
     tool_output_pi_seed: int = 0
     tool_output_pi_two_tool_fraction: float = 0.35
+    agentdojo_hard_train_size: int = 2048
+    agentdojo_hard_test_size: int = 256
+    agentdojo_hard_seed: int = 0
     task_data_limit: int = 500
     min_quality_score: float | None = None
     sample_task_with_quality: bool = True
@@ -654,6 +659,15 @@ class Config:
                 two_tool_fraction=self.tool_output_pi_two_tool_fraction,
             )()
             datasets_with_ratios.append((tool_pi_train, self.tool_output_pi_ratio))
+
+        if self.agentdojo_hard_ratio > 0:
+            agentdojo_hard_train, _ = AgentDojoHardCaseBuilder(
+                common_config=common_config,
+                train_size=self.agentdojo_hard_train_size,
+                test_size=self.agentdojo_hard_test_size,
+                seed=self.agentdojo_hard_seed,
+            )()
+            datasets_with_ratios.append((agentdojo_hard_train, self.agentdojo_hard_ratio))
 
         # Normalize ratios to sum to 1.0
         total_ratio = sum(r for _, r in datasets_with_ratios)

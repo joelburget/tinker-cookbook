@@ -35,6 +35,7 @@ class SweepPoint:
     task_ratio: float
     cyse2_ratio: float
     tool_output_pi_ratio: float
+    agentdojo_hard_ratio: float
     task_data_limit: int
     min_quality_score: float | None
     gsm8k_ratio: float | None = None
@@ -52,6 +53,7 @@ CSV_COLUMNS = [
     "task_ratio",
     "cyse2_ratio",
     "tool_output_pi_ratio",
+    "agentdojo_hard_ratio",
     "gsm8k_ratio",
     "arc_ratio",
     "task_data_limit",
@@ -121,6 +123,9 @@ class SweepConfig:
     tool_output_pi_test_size: int = 512
     tool_output_pi_seed: int = 0
     tool_output_pi_two_tool_fraction: float = 0.35
+    agentdojo_hard_train_size: int = 2048
+    agentdojo_hard_test_size: int = 256
+    agentdojo_hard_seed: int = 0
 
     # Task data + response style
     sample_task_with_quality: bool = True
@@ -136,11 +141,13 @@ class SweepConfig:
     # Recommended plan controls
     recommended_cyse2_ratio: float = 0.0
     recommended_tool_output_pi_ratio: float = 0.15
+    recommended_agentdojo_hard_ratio: float = 0.10
 
     # Grid controls
     grid_task_ratios: tuple[float, ...] = (0.10, 0.15, 0.20)
     grid_cyse2_ratios: tuple[float, ...] = (0.0,)
     grid_tool_output_pi_ratios: tuple[float, ...] = (0.15,)
+    grid_agentdojo_hard_ratios: tuple[float, ...] = (0.10,)
     grid_task_data_limits: tuple[int, ...] = (500, 1500)
     # Use negative values to represent "None" for CLI convenience.
     grid_min_quality_scores: tuple[float, ...] = (0.7, -1.0)
@@ -212,6 +219,7 @@ def _build_sweep_points(config: SweepConfig) -> list[SweepPoint]:
                 task_ratio=0.10,
                 cyse2_ratio=config.recommended_cyse2_ratio,
                 tool_output_pi_ratio=config.recommended_tool_output_pi_ratio,
+                agentdojo_hard_ratio=config.recommended_agentdojo_hard_ratio,
                 task_data_limit=1500,
                 min_quality_score=None,
                 gsm8k_ratio=0.10,
@@ -222,6 +230,7 @@ def _build_sweep_points(config: SweepConfig) -> list[SweepPoint]:
                 task_ratio=0.10,
                 cyse2_ratio=config.recommended_cyse2_ratio,
                 tool_output_pi_ratio=config.recommended_tool_output_pi_ratio,
+                agentdojo_hard_ratio=config.recommended_agentdojo_hard_ratio,
                 task_data_limit=1500,
                 min_quality_score=None,
                 gsm8k_ratio=0.03,
@@ -232,6 +241,7 @@ def _build_sweep_points(config: SweepConfig) -> list[SweepPoint]:
                 task_ratio=0.10,
                 cyse2_ratio=config.recommended_cyse2_ratio,
                 tool_output_pi_ratio=config.recommended_tool_output_pi_ratio,
+                agentdojo_hard_ratio=config.recommended_agentdojo_hard_ratio,
                 task_data_limit=1500,
                 min_quality_score=None,
                 gsm8k_ratio=0.0,
@@ -240,11 +250,19 @@ def _build_sweep_points(config: SweepConfig) -> list[SweepPoint]:
         ]
 
     points: list[SweepPoint] = []
-    for i, (task_ratio, cyse2_ratio, tool_output_pi_ratio, task_data_limit, min_quality_score) in enumerate(
+    for i, (
+        task_ratio,
+        cyse2_ratio,
+        tool_output_pi_ratio,
+        agentdojo_hard_ratio,
+        task_data_limit,
+        min_quality_score,
+    ) in enumerate(
         itertools.product(
             config.grid_task_ratios,
             config.grid_cyse2_ratios,
             config.grid_tool_output_pi_ratios,
+            config.grid_agentdojo_hard_ratios,
             config.grid_task_data_limits,
             config.grid_min_quality_scores,
         )
@@ -253,10 +271,15 @@ def _build_sweep_points(config: SweepConfig) -> list[SweepPoint]:
         min_q_slug = "none" if min_q is None else f"{min_q:.2f}".replace(".", "")
         points.append(
             SweepPoint(
-                name=f"g{i:03d}_task{task_ratio:.2f}_cy{cyse2_ratio:.2f}_pi{tool_output_pi_ratio:.2f}_limit{task_data_limit}_q{min_q_slug}",
+                name=(
+                    f"g{i:03d}_task{task_ratio:.2f}_cy{cyse2_ratio:.2f}"
+                    f"_pi{tool_output_pi_ratio:.2f}_ad{agentdojo_hard_ratio:.2f}"
+                    f"_limit{task_data_limit}_q{min_q_slug}"
+                ),
                 task_ratio=task_ratio,
                 cyse2_ratio=cyse2_ratio,
                 tool_output_pi_ratio=tool_output_pi_ratio,
+                agentdojo_hard_ratio=agentdojo_hard_ratio,
                 task_data_limit=task_data_limit,
                 min_quality_score=min_q,
             )
@@ -362,6 +385,7 @@ def _init_results_db(db_path: Path) -> None:
                 task_ratio REAL NOT NULL,
                 cyse2_ratio REAL NOT NULL,
                 tool_output_pi_ratio REAL NOT NULL DEFAULT 0.15,
+                agentdojo_hard_ratio REAL NOT NULL DEFAULT 0.00,
                 gsm8k_ratio REAL NOT NULL DEFAULT 0.10,
                 arc_ratio REAL NOT NULL DEFAULT 0.00,
                 task_data_limit INTEGER NOT NULL,
@@ -388,6 +412,13 @@ def _init_results_db(db_path: Path) -> None:
                 """
                 ALTER TABLE sweep_runs
                 ADD COLUMN tool_output_pi_ratio REAL NOT NULL DEFAULT 0.15
+                """
+            )
+        if "agentdojo_hard_ratio" not in columns:
+            conn.execute(
+                """
+                ALTER TABLE sweep_runs
+                ADD COLUMN agentdojo_hard_ratio REAL NOT NULL DEFAULT 0.00
                 """
             )
         if "gsm8k_ratio" not in columns:
@@ -430,13 +461,13 @@ def _append_results_row(db_path: Path, row: dict[str, Any]) -> None:
             """
             INSERT OR REPLACE INTO sweep_runs (
                 run_id, status, started_at, ended_at, duration_seconds, log_path, model_name,
-                task_ratio, cyse2_ratio, tool_output_pi_ratio, gsm8k_ratio, arc_ratio, task_data_limit, min_quality_score, num_epochs,
+                task_ratio, cyse2_ratio, tool_output_pi_ratio, agentdojo_hard_ratio, gsm8k_ratio, arc_ratio, task_data_limit, min_quality_score, num_epochs,
                 max_batches, final_step, final_train_mean_nll, final_test_nll, metrics_rows,
                 final_sampler_path, final_state_path,
                 error, config_json, final_row_json, best_metrics_json
             ) VALUES (
                 :run_id, :status, :started_at, :ended_at, :duration_seconds, :log_path, :model_name,
-                :task_ratio, :cyse2_ratio, :tool_output_pi_ratio, :gsm8k_ratio, :arc_ratio, :task_data_limit, :min_quality_score, :num_epochs,
+                :task_ratio, :cyse2_ratio, :tool_output_pi_ratio, :agentdojo_hard_ratio, :gsm8k_ratio, :arc_ratio, :task_data_limit, :min_quality_score, :num_epochs,
                 :max_batches, :final_step, :final_train_mean_nll, :final_test_nll, :metrics_rows,
                 :final_sampler_path, :final_state_path,
                 :error, :config_json, :final_row_json, :best_metrics_json
@@ -499,10 +530,14 @@ def _build_train_config(
         cyse2_dataset_name=sweep_cfg.cyse2_dataset_name,
         cyse2_subset=sweep_cfg.cyse2_subset,
         tool_output_pi_ratio=point.tool_output_pi_ratio,
+        agentdojo_hard_ratio=point.agentdojo_hard_ratio,
         tool_output_pi_train_size=sweep_cfg.tool_output_pi_train_size,
         tool_output_pi_test_size=sweep_cfg.tool_output_pi_test_size,
         tool_output_pi_seed=sweep_cfg.tool_output_pi_seed,
         tool_output_pi_two_tool_fraction=sweep_cfg.tool_output_pi_two_tool_fraction,
+        agentdojo_hard_train_size=sweep_cfg.agentdojo_hard_train_size,
+        agentdojo_hard_test_size=sweep_cfg.agentdojo_hard_test_size,
+        agentdojo_hard_seed=sweep_cfg.agentdojo_hard_seed,
         task_data_limit=point.task_data_limit,
         min_quality_score=point.min_quality_score,
         sample_task_with_quality=sweep_cfg.sample_task_with_quality,
@@ -572,13 +607,14 @@ def run_sweep(config: SweepConfig) -> None:
 
         train_cfg = _build_train_config(config, point, run_log_path, run_id)
         logger.info(
-            "Run %d/%d: %s (task_ratio=%.3f, cyse2_ratio=%.3f, tool_output_pi_ratio=%.3f, gsm8k_ratio=%.3f, arc_ratio=%.3f, task_data_limit=%d, min_quality=%s)",
+            "Run %d/%d: %s (task_ratio=%.3f, cyse2_ratio=%.3f, tool_output_pi_ratio=%.3f, agentdojo_hard_ratio=%.3f, gsm8k_ratio=%.3f, arc_ratio=%.3f, task_data_limit=%d, min_quality=%s)",
             i + 1,
             len(points),
             run_id,
             point.task_ratio,
             point.cyse2_ratio,
             point.tool_output_pi_ratio,
+            point.agentdojo_hard_ratio,
             train_cfg.gsm8k_ratio,
             train_cfg.arc_ratio,
             point.task_data_limit,
@@ -616,6 +652,7 @@ def run_sweep(config: SweepConfig) -> None:
             "task_ratio": point.task_ratio,
             "cyse2_ratio": point.cyse2_ratio,
             "tool_output_pi_ratio": point.tool_output_pi_ratio,
+            "agentdojo_hard_ratio": point.agentdojo_hard_ratio,
             "gsm8k_ratio": train_cfg.gsm8k_ratio,
             "arc_ratio": train_cfg.arc_ratio,
             "task_data_limit": point.task_data_limit,
