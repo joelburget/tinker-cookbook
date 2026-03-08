@@ -8,6 +8,10 @@ from tinker_cookbook import checkpoint_utils, model_info
 from tinker_cookbook.eval.inspect_evaluators import InspectEvaluator, InspectEvaluatorBuilder
 from tinker_cookbook.exceptions import ConfigurationError
 
+# Import task modules to register @task decorated functions with Inspect's registry
+import tinker_cookbook.eval.arc_choice_evaluator  # noqa: F401
+import tinker_cookbook.eval.ipi_evaluator  # noqa: F401
+
 logger = logging.getLogger(__name__)
 
 

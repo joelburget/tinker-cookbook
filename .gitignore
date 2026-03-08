@@ -1,6 +1,7 @@
 **/__pycache__
 tinker_cookbook/_version.py
 .DS_Store
+tinker-train-log*
 .env
 .env.*
 .venv
@@ -11,3 +12,6 @@ eval_qwen35_35b.md
 run_eval_qwen35.py
 **/__marimo__
 experiments/
+.claude/settings.local.json
+ipi-sweeps
+*.sqlite

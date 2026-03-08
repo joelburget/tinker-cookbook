@@ -16,6 +16,7 @@ import tinker
 import torch
 from PIL import Image
 
+from tinker_cookbook.supervised.types import SupervisedDatasetBuilder, SupervisedDataset
 from tinker_cookbook.image_processing_utils import get_image_processor, resize_image
 from tinker_cookbook.renderers import (
     ContentPart,
@@ -26,7 +27,6 @@ from tinker_cookbook.renderers import (
     get_renderer,
 )
 from tinker_cookbook.supervised.common import datum_from_model_input_weights
-from tinker_cookbook.supervised.types import SupervisedDataset, SupervisedDatasetBuilder
 from tinker_cookbook.tokenizer_utils import get_tokenizer
 
 logger = logging.getLogger(__name__)

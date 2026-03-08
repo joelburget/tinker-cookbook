@@ -584,5 +584,9 @@ async def main(config: Config):
     logger.info("Training completed successfully")
 
 
+def _entrypoint(config: Config) -> None:
+    asyncio.run(main(config))
+
+
 if __name__ == "__main__":
-    chz.nested_entrypoint(lambda config: asyncio.run(main(config)), allow_hyphens=True)
+    chz.nested_entrypoint(_entrypoint, allow_hyphens=True)

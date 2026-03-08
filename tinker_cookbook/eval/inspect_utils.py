@@ -261,6 +261,81 @@ def _message_to_inspect_content(
     return result
 
 
+def _convert_inspect_tools(tools: list[InspectAIToolInfo]) -> list[renderers.ToolSpec]:
+    out: list[renderers.ToolSpec] = []
+    for tool in tools:
+        out.append(
+            renderers.ToolSpec(
+                name=tool.name,
+                description=tool.description,
+                parameters=tool.parameters.model_dump(exclude_none=True),
+            )
+        )
+    return out
+
+
+def _convo_with_tools(
+    renderer: renderers.Renderer,
+    convo: list[renderers.Message],
+    tools: list[InspectAIToolInfo],
+) -> list[renderers.Message]:
+    if not tools:
+        return convo
+
+    renderer_tools = _convert_inspect_tools(tools)
+    system_prompt = ""
+    remaining = convo
+    if convo and convo[0]["role"] == "system":
+        system_prompt = str(convo[0]["content"])
+        remaining = convo[1:]
+
+    try:
+        prefix = renderer.create_conversation_prefix_with_tools(
+            tools=renderer_tools,
+            system_prompt=system_prompt,
+        )
+        return prefix + remaining
+    except NotImplementedError:
+        logger.warning(
+            "Renderer %s does not implement create_conversation_prefix_with_tools; "
+            "continuing without tool schemas.",
+            type(renderer).__name__,
+        )
+        return convo
+
+
+def _to_inspect_tool_calls(
+    message: renderers.Message,
+) -> list[InspectAIToolCall] | None:
+    tool_calls = message.get("tool_calls")
+    if not tool_calls:
+        return None
+
+    converted: list[InspectAIToolCall] = []
+    for idx, tool_call in enumerate(tool_calls):
+        args: dict = {}
+        parse_error: str | None = None
+        try:
+            parsed_args = json.loads(tool_call.function.arguments)
+            if isinstance(parsed_args, dict):
+                args = parsed_args
+            else:
+                parse_error = "Tool arguments must decode to a JSON object"
+        except json.JSONDecodeError as e:
+            parse_error = f"Invalid JSON arguments: {e}"
+
+        converted.append(
+            InspectAIToolCall(
+                id=tool_call.id or f"call_{idx}",
+                function=tool_call.function.name,
+                arguments=args,
+                parse_error=parse_error,
+            )
+        )
+
+    return converted
+
+
 class InspectAPIFromTinkerSampling(InspectAIModelAPI):
     """
     A model API wrapper that adapts tinker sampling clients to the inspect API interface.

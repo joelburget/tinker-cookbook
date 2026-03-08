@@ -116,6 +116,19 @@ def unregister_renderer(name: str) -> bool:
     return False
 
 
+def _split_defense_renderer_name(name: str) -> tuple[str, str | None]:
+    """Return (base_renderer_name, defense_mode)."""
+    defense_suffixes = (
+        ("_spotlight_sandwich", "spotlight_sandwich"),
+        ("_spotlight", "spotlight"),
+        ("_sandwich", "sandwich"),
+    )
+    for suffix, mode in defense_suffixes:
+        if name.endswith(suffix):
+            return name[: -len(suffix)], mode
+    return name, None
+
+
 def get_renderer(
     name: str,
     tokenizer: Tokenizer,
@@ -157,6 +170,9 @@ def get_renderer(
             - ``"gpt_oss_medium_reasoning"``: GPT-OSS with medium reasoning
             - ``"gpt_oss_high_reasoning"``: GPT-OSS with high reasoning
             - Custom renderers registered via ``register_renderer()``
+            - Any renderer can be wrapped with simple defense baselines by suffix:
+              ``"<base>_spotlight"``, ``"<base>_sandwich"``, or
+              ``"<base>_spotlight_sandwich"``
         tokenizer (Tokenizer): The tokenizer to use.
         image_processor (ImageProcessor | None): Required for VL renderers.
         model_name (str | None): Model name for pickle metadata. If None,
@@ -199,6 +215,7 @@ def get_renderer(
         DeepSeekV3DisableThinkingRenderer,
         DeepSeekV3ThinkingRenderer,
     )
+    from tinker_cookbook.renderers.defense_wrappers import DefenseWrappedRenderer
     from tinker_cookbook.renderers.gpt_oss import GptOssRenderer
     from tinker_cookbook.renderers.kimi_k2 import KimiK2Renderer
     from tinker_cookbook.renderers.kimi_k25 import KimiK25DisableThinkingRenderer, KimiK25Renderer
@@ -225,76 +242,79 @@ def get_renderer(
     from tinker_cookbook.renderers.role_colon import RoleColonRenderer
     from tinker_cookbook.renderers.tml_v0 import TmlV0Renderer
 
+    base_name, defense_mode = _split_defense_renderer_name(name)
     renderer: Renderer
-    if name == "role_colon":
+    if base_name == "role_colon":
         renderer = RoleColonRenderer(tokenizer)
-    elif name == "llama3":
+    elif base_name == "llama3":
         renderer = Llama3Renderer(tokenizer)
-    elif name == "qwen3":
+    elif base_name == "qwen3":
         renderer = Qwen3Renderer(tokenizer)
-    elif name == "qwen3_vl":
+    elif base_name == "qwen3_vl":
         renderer = Qwen3VLRenderer(tokenizer, image_processor)
-    elif name == "qwen3_vl_instruct":
+    elif base_name == "qwen3_vl_instruct":
         renderer = Qwen3VLInstructRenderer(tokenizer, image_processor)
-    elif name == "qwen3_disable_thinking":
+    elif base_name == "qwen3_disable_thinking":
         renderer = Qwen3DisableThinkingRenderer(tokenizer)
-    elif name == "qwen3_instruct":
+    elif base_name == "qwen3_instruct":
         renderer = Qwen3InstructRenderer(tokenizer)
-    elif name == "qwen3_5":
+    elif base_name == "qwen3_5":
         renderer = Qwen3_5Renderer(tokenizer, image_processor=image_processor)
-    elif name == "qwen3_5_disable_thinking":
+    elif base_name == "qwen3_5_disable_thinking":
         renderer = Qwen3_5DisableThinkingRenderer(tokenizer, image_processor=image_processor)
-    elif name == "deepseekv3":
+    elif base_name == "deepseekv3":
         # Default to non-thinking mode (matches HF template default behavior)
         renderer = DeepSeekV3DisableThinkingRenderer(tokenizer)
-    elif name == "deepseekv3_disable_thinking":
+    elif base_name == "deepseekv3_disable_thinking":
         # Alias for backward compatibility
         renderer = DeepSeekV3DisableThinkingRenderer(tokenizer)
-    elif name == "deepseekv3_thinking":
+    elif base_name == "deepseekv3_thinking":
         renderer = DeepSeekV3ThinkingRenderer(tokenizer)
-    elif name == "kimi_k2":
+    elif base_name == "kimi_k2":
         renderer = KimiK2Renderer(tokenizer)
-    elif name == "kimi_k25":
+    elif base_name == "kimi_k25":
         renderer = KimiK25Renderer(tokenizer, image_processor=image_processor)
-    elif name == "kimi_k25_disable_thinking":
+    elif base_name == "kimi_k25_disable_thinking":
         renderer = KimiK25DisableThinkingRenderer(tokenizer, image_processor=image_processor)
-    elif name == "kimi_k26":
+    elif base_name == "kimi_k26":
         renderer = KimiK25Renderer(tokenizer, image_processor=image_processor)
-    elif name == "kimi_k26_disable_thinking":
+    elif base_name == "kimi_k26_disable_thinking":
         renderer = KimiK25DisableThinkingRenderer(tokenizer, image_processor=image_processor)
-    elif name == "kimi_k26_preserve_thinking":
+    elif base_name == "kimi_k26_preserve_thinking":
         renderer = KimiK26PreserveThinkingRenderer(tokenizer, image_processor=image_processor)
-    elif name == "nemotron3":
+    elif base_name == "nemotron3":
         renderer = Nemotron3Renderer(tokenizer)
-    elif name == "nemotron3_low_thinking":
+    elif base_name == "nemotron3_low_thinking":
         renderer = Nemotron3LowThinkingRenderer(tokenizer)
-    elif name == "nemotron3_disable_thinking":
+    elif base_name == "nemotron3_disable_thinking":
         renderer = Nemotron3DisableThinkingRenderer(tokenizer)
-    elif name == "nemotron3_preserve_thinking":
+    elif base_name == "nemotron3_preserve_thinking":
         renderer = Nemotron3PreserveThinkingRenderer(tokenizer)
-    elif name == "nemotron3_ultra":
+    elif base_name == "nemotron3_ultra":
         renderer = Nemotron3UltraRenderer(tokenizer)
-    elif name == "nemotron3_ultra_disable_thinking":
+    elif base_name == "nemotron3_ultra_disable_thinking":
         renderer = Nemotron3UltraDisableThinkingRenderer(tokenizer)
-    elif name == "nemotron3_ultra_medium_thinking":
+    elif base_name == "nemotron3_ultra_medium_thinking":
         renderer = Nemotron3UltraMediumThinkingRenderer(tokenizer)
-    elif name == "nemotron3_ultra_preserve_thinking":
+    elif base_name == "nemotron3_ultra_preserve_thinking":
         renderer = Nemotron3UltraPreserveThinkingRenderer(tokenizer)
-    elif name == "gpt_oss_no_sysprompt":
+    elif base_name == "gpt_oss_no_sysprompt":
         renderer = GptOssRenderer(tokenizer, use_system_prompt=False)
-    elif name == "gpt_oss_low_reasoning":
+    elif base_name == "gpt_oss_low_reasoning":
         renderer = GptOssRenderer(tokenizer, use_system_prompt=True, reasoning_effort="low")
-    elif name == "gpt_oss_medium_reasoning":
+    elif base_name == "gpt_oss_medium_reasoning":
         renderer = GptOssRenderer(tokenizer, use_system_prompt=True, reasoning_effort="medium")
-    elif name == "gpt_oss_high_reasoning":
+    elif base_name == "gpt_oss_high_reasoning":
         renderer = GptOssRenderer(tokenizer, use_system_prompt=True, reasoning_effort="high")
-    elif name == "tml_v0":
+    elif base_name == "tml_v0":
         renderer = TmlV0Renderer(tokenizer)
     else:
         raise RendererError(
             f"Unknown renderer: {name}. If this is a custom renderer, please register it via register_renderer()."
         )
 
+    if defense_mode is not None:
+        renderer = DefenseWrappedRenderer(renderer, mode=defense_mode)
     return _stamp_pickle_metadata(renderer)
 
 

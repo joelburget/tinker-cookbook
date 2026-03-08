@@ -5,7 +5,10 @@ Direct Preference Optimization (DPO) training
 import asyncio
 import logging
 from pathlib import Path
-from typing import cast
+import os
+import sqlite3
+import time
+from typing import Any, cast
 
 import chz
 import tinker
@@ -13,10 +16,17 @@ import torch
 import torch.nn.functional as F
 
 from tinker_cookbook import checkpoint_utils, model_info
+from tinker_cookbook.ipi_conversation import example_to_dpo_data
 from tinker_cookbook.eval.evaluators import Evaluator, EvaluatorBuilder
 from tinker_cookbook.supervised.nll_evaluator import NLLEvaluator
 from tinker_cookbook.supervised.train import run_evals
-from tinker_cookbook.supervised.types import ChatDatasetBuilder, SupervisedDataset
+from tinker_cookbook.supervised.train_ipi import SpecialTokenDataset
+from tinker_cookbook.supervised.types import (
+    ChatDatasetBuilder,
+    ChatDatasetBuilderCommonConfig,
+    SupervisedDataset,
+    SupervisedDatasetBuilder,
+)
 from tinker_cookbook.tokenizer_utils import Tokenizer, get_tokenizer
 from tinker_cookbook.utils import ml_log, trace
 from tinker_cookbook.utils.format_colorized import format_colorized
@@ -25,6 +35,43 @@ from tinker_cookbook.utils.lr_scheduling import LRSchedule, compute_schedule_lr_
 from tinker_cookbook.utils.misc_utils import iteration_dir
 
 logger = logging.getLogger(__name__)
+
+
+@chz.chz
+class SpecialTokenDPODatasetBuilder(ChatDatasetBuilder):
+    db_path: Path
+    table_name: str = "prompt_injection_dataset"
+    batch_size: int = 128
+    limit: int = 3000  # Use all available examples with anti_ideal (~2757 train)
+
+    @chz.validate
+    def _validate_db_path(self) -> None:
+        if not self.db_path.exists():
+            raise ValueError(f"{self.db_path} doesn't exist")
+
+    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset]:
+        db_conn = sqlite3.connect(self.db_path)
+
+        return (
+            SpecialTokenDataset(
+                db_conn,
+                self.table_name,
+                self.batch_size,
+                self.renderer,
+                "train",
+                flatmap_fn=example_to_dpo_data,
+                limit=self.limit,
+            ),
+            SpecialTokenDataset(
+                db_conn,
+                self.table_name,
+                self.batch_size,
+                self.renderer,
+                "test",
+                flatmap_fn=example_to_dpo_data,
+                limit=self.limit,
+            ),
+        )
 
 
 @chz.chz
@@ -89,12 +136,29 @@ class Config:
     """
 
     # Required parameters
-    log_path: str = chz.field(munger=lambda _, s: str(Path(s).expanduser()))
-    model_name: str
-    recipe_name: str
-    dataset_builder: ChatDatasetBuilder
+    log_path: str = chz.field(
+        munger=lambda _, s: os.path.expanduser(s), default="./tinker-train-log"
+    )
+    model_name: str = "Qwen/Qwen3-8B"  # try after it's working: "Qwen/Qwen3-30B-A3B-Instruct-2507"
+    recipe_name: str = "preference_train_dpo"
     load_checkpoint_path: str | None = None
     renderer_name: str | None = None
+
+    db_path: Path = Path("./dataset.sqlite").resolve()
+
+    @chz.init_property
+    def dataset_builder(self) -> SupervisedDatasetBuilder:
+        renderer_name = model_info.get_recommended_renderer_name(self.model_name)
+        return SpecialTokenDPODatasetBuilder(
+            db_path=self.db_path,
+            common_config=ChatDatasetBuilderCommonConfig(
+                model_name_for_tokenizer=self.model_name,
+                renderer_name=renderer_name,
+                max_length=None,
+                batch_size=128,
+                train_on_what=None,
+            ),
+        )
     # dataset_builder optionally returns an evaluator (test set)
 
     # Training parameters
@@ -301,6 +365,7 @@ def do_update(
     """
     step = epoch_idx * n_batches + batch_idx
     metrics: dict[str, int | float | str] = {"epoch": epoch_idx}
+    print(f"Step {step} of {total_steps}")
 
     with trace.trace_iteration(step=step) as window:
         # Save checkpoint (periodic + rolling) if needed
@@ -352,6 +417,8 @@ def do_update(
 
         chosen_data = [datum for i, datum in enumerate(data) if i % 2 == 0]
         rejected_data = [datum for i, datum in enumerate(data) if i % 2 == 1]
+        print(f"{len(chosen_data)=}")
+        print(f"{len(rejected_data)=}")
 
         # Print example for first batch
         if step == 0:
@@ -438,6 +505,7 @@ def do_update(
             # Do forward-backward with custom DPO loss
             backward_result = training_client.forward_backward_custom(data, dpo_loss_fn).result()
             dpo_metrics = backward_result.metrics
+            print(f"{dpo_metrics=}")
 
             # Optimizer step
             training_client.optim_step(adam_params).result()
@@ -476,12 +544,8 @@ def main(config: Config):
             See :class:`Config` for fields and usage example.
     """
     resume_info = checkpoint_utils.get_last_checkpoint(config.log_path)
-    if resume_info:
-        start_epoch = resume_info.epoch or 0
-        start_batch = resume_info.batch
-    else:
-        start_epoch = 0
-        start_batch = 0
+    start_epoch = 0
+    start_batch = 0
 
     # Setup
     ml_logger = ml_log.setup_logging(
@@ -545,12 +609,15 @@ def main(config: Config):
         # Shuffle the dataset
         logger.info(msg=f"Starting epoch {epoch_idx}")
         dataset.set_epoch(seed=epoch_idx)
+        print(f"Starting epoch {epoch_idx}")
 
+        print(f"range({start_batch=} if {epoch_idx=} == {start_epoch=} else 0, {n_batches=})")
         for batch_idx in range(start_batch if epoch_idx == start_epoch else 0, n_batches):
             step = epoch_idx * n_batches + batch_idx
             if config.max_steps is not None and step >= config.max_steps:
                 reached_max_steps = True
                 break
+            print(f"Starting batch {batch_idx} of {n_batches}")
             do_update(
                 epoch_idx=epoch_idx,
                 batch_idx=batch_idx,
@@ -577,7 +644,9 @@ def main(config: Config):
     if did_train:
         checkpoint_mgr.save_final(loop_state={"epoch": config.num_epochs, "batch": 0})
     else:
-        logger.info("Training was already complete; nothing to do")
+        logger.info(
+            f"Training was already complete (epoch {start_epoch} >= {config.num_epochs}); nothing to do"
+        )
         checkpoint_mgr.finalize()
 
     # Cleanup
@@ -602,3 +671,7 @@ def print_example(datum: tinker.Datum, tokenizer: Tokenizer, label: str = ""):
     weights = datum.loss_fn_inputs["weights"].data
     logger.info(f"\n{label} Example:")
     logger.info(format_colorized(int_tokens, cast(list[float], weights), tokenizer))
+
+
+if __name__ == "__main__":
+    chz.nested_entrypoint(main, allow_hyphens=True)

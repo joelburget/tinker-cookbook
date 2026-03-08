@@ -11,9 +11,12 @@ import chz
 from tinker_cookbook import checkpoint_utils, cli_utils, renderers
 from tinker_cookbook.eval.evaluators import EvaluatorBuilder
 from tinker_cookbook.recipes.chat_sl import chat_datasets
-from tinker_cookbook.supervised import train
+from tinker_cookbook.supervised import train_ipi
 from tinker_cookbook.supervised.data import FromConversationFileBuilder
-from tinker_cookbook.supervised.types import ChatDatasetBuilder, ChatDatasetBuilderCommonConfig
+from tinker_cookbook.supervised.types import (
+    ChatDatasetBuilder,
+    ChatDatasetBuilderCommonConfig,
+)
 from tinker_cookbook.utils.lr_scheduling import LRSchedule
 
 
@@ -139,7 +142,7 @@ def cli_main(cli_config: CLIConfig):
         load_checkpoint_path=cli_config.load_checkpoint_path,
         base_url=cli_config.base_url,
     )
-    config = train.Config(
+    config = train_ipi.Config(
         log_path=log_path,
         model_name=cli_config.model_name,
         recipe_name="recipe_chat_sl",
@@ -173,7 +176,7 @@ def cli_main(cli_config: CLIConfig):
         rolling_save_every=cli_config.rolling_save_every,
         rolling_ttl_seconds=cli_config.rolling_ttl_seconds,
     )
-    asyncio.run(train.main(config))
+    asyncio.run(train_ipi.main(config))
 
 
 if __name__ == "__main__":

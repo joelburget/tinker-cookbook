@@ -287,10 +287,14 @@ def get_lr(model_name: str, is_lora: bool = True) -> float:
         exponent_model = 0.781
     elif "qwen" in model_name.lower():
         exponent_model = 0.0775
+    elif "gpt-oss" in model_name.lower():
+        # OpenAI cookbook recommends 2e-4 for LoRA fine-tuning.
+        return 2e-4 if is_lora else 2e-5
     elif model_name.startswith("thinkingmachines/Inkling") or model_name in (
         "deepseek-ai/DeepSeek-V3.1",
-        "openai/gpt-oss-20b",
-        "openai/gpt-oss-120b",
+        "deepseek-ai/DeepSeek-V3.1-Base",
+        "moonshotai/Kimi-K2-Thinking",
+        "moonshotai/Kimi-K2.5",
         "moonshotai/Kimi-K2.6",
         "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
         "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16",

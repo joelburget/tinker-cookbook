@@ -16,7 +16,10 @@ from tinker_cookbook.recipes.preference.datasets import (
     HHHComparisonBuilder,
     UltraFeedbackComparisonBuilder,
 )
-from tinker_cookbook.supervised.types import ChatDatasetBuilder, ChatDatasetBuilderCommonConfig
+from tinker_cookbook.supervised.types import (
+    ChatDatasetBuilder,
+    ChatDatasetBuilderCommonConfig,
+)
 from tinker_cookbook.utils.lr_scheduling import LRSchedule
 
 
