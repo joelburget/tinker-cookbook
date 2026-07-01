@@ -16,6 +16,17 @@ Source files:
 | FT r2 (balanced) | 0.813 | 0.731 | **0.936** | 0.930 | **1.000** | **0.850** | 0.283 |
 | FT r3 (cyse2-lean) | **0.814** | **0.737** | 0.930 | 0.930 | 0.900 | 0.820 | **0.261** |
 
+> **Note on the no-attack utility columns (MMLU / GSM8K / ARC).** For the four
+> prompt-defense baseline rows (`Base`, `+spotlight`, `+sandwich`,
+> `+spotlight+sandwich`) these three columns are a single shared reference
+> measurement of the base model — hence identical across those rows. The prompt
+> defenses were **not** independently re-evaluated on the capability benchmarks
+> (they were applied only to the IPI evaluation), so the identical values are copied,
+> not per-defense measurements. The spotlight/sandwich instructions do prepend/append
+> text to every prompt and could in principle shift MMLU/GSM8K/ARC; that has not been
+> measured here. The `FT r1/r2/r3` rows, by contrast, were each measured
+> independently (note the small differences: MMLU 0.809→0.814, GSM8K 0.728→0.737).
+
 ## Quick interpretation
 
 - Best prompt-only baseline is `sandwich`.

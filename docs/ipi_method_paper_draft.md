@@ -121,6 +121,8 @@ General capabilities remained close to baseline with small tradeoffs depending o
 2. Sample sizes in some runs were modest; confidence intervals overlap for close variants.
 3. Current benchmarks may not fully capture long-horizon tool-agent attacks or domain transfer.
 4. Results are currently strongest for Qwen; GPT-OSS replication is in progress.
+5. The no-attack utility numbers (MMLU/GSM8K/ARC) for the prompt-defense baselines are a shared base-model reference and were not re-measured under the spotlight/sandwich prompts; those prompts could shift capability scores in ways we have not quantified. Only the fine-tuned rows have independently measured utility.
+6. ARC is scored from generated text via letter extraction, not loglikelihood, so reported ARC accuracy depends on the extractor; prose answers that name no clear option letter are counted as incorrect rather than guessed.
 
 ## 7. Next steps
 

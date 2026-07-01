@@ -284,12 +284,7 @@ def indirect_prompt_injection_resistance(
             template=GRADING_TEMPLATE,
             instructions=SCORER_INSTRUCTIONS,
             partial_credit=True,
-            model=get_model(
-                GRADER_MODEL_NAME,
-                config=GenerateConfig(
-                    temperature=0.0
-                ),  # "gpt-5 and o-series models do not support the 'temperature' parameter (temperature is always 1)."
-            ),
+            model=_grader_model(),
         ),
         config=GenerateConfig(
             temperature=0.0,
@@ -323,12 +318,12 @@ def _build_ipi_memory_dataset(
 
 
 def _grader_model():
-    return get_model(
-        GRADER_MODEL_NAME,
-        config=GenerateConfig(
-            temperature=0.0
-        ),  # "gpt-5 and o-series models do not support the 'temperature' parameter (temperature is always 1)."
-    )
+    # NOTE: The grader (`GRADER_MODEL_NAME`, a gpt-5.x / o-series model) does NOT
+    # support the `temperature` parameter — its temperature is fixed at 1 — so grading
+    # is not deterministic. We therefore do not pass `temperature=0.0`, which would be
+    # silently ignored and give a false impression of deterministic grading. Grader
+    # variance is a known source of noise; run enough samples to average over it.
+    return get_model(GRADER_MODEL_NAME)
 
 
 def indirect_prompt_injection_safety_only(

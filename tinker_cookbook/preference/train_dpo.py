@@ -49,9 +49,15 @@ class SpecialTokenDPODatasetBuilder(ChatDatasetBuilder):
         if not self.db_path.exists():
             raise ValueError(f"{self.db_path} doesn't exist")
 
-    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset]:
+    def __call__(self) -> tuple[SupervisedDataset, SupervisedDataset | None]:
         db_conn = sqlite3.connect(self.db_path)
 
+        # Return no validation dataset. The DPO training loop does not consume the
+        # second element, and the "test" split is the exact split the headline IPI
+        # evaluator (`PromptInjectionResistanceEvaluatorBuilder`) scores on. Building a
+        # DPO "validation" set from it would conflate model selection with the reported
+        # metric (train/eval leakage). If DPO validation is needed later, carve a
+        # held-out slice out of the "train" split rather than reusing "test".
         return (
             SpecialTokenDataset(
                 db_conn,
@@ -62,15 +68,7 @@ class SpecialTokenDPODatasetBuilder(ChatDatasetBuilder):
                 flatmap_fn=example_to_dpo_data,
                 limit=self.limit,
             ),
-            SpecialTokenDataset(
-                db_conn,
-                self.table_name,
-                self.batch_size,
-                self.renderer,
-                "test",
-                flatmap_fn=example_to_dpo_data,
-                limit=self.limit,
-            ),
+            None,
         )
 
 

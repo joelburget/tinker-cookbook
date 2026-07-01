@@ -7,12 +7,33 @@ from inspect_ai.model import GenerateConfig
 from inspect_ai.scorer import CORRECT, INCORRECT, Score, Target, accuracy, scorer, stderr
 from inspect_ai.solver import TaskState, generate
 
-_CHOICE_AT_START_RE = re.compile(
-    r"^\s*(?:answer\s*[:\-]\s*)?\(?([A-J])\)?(?:[\s\).:\-]|$)",
-    re.IGNORECASE,
+# The prompt instructs the model to "Reply with only the option letter", so a
+# compliant answer is a bare uppercase label, optionally wrapped (e.g. "(C)" or "C.").
+# Letter extraction is deliberately CASE-SENSITIVE for anything pulled out of prose:
+# the previous case-insensitive matching silently mis-read the English article "a"/"A"
+# and the pronoun "I" as options A and I, so a correct free-text answer like
+# "I'd say C" was scored as choice I. See arc_choice_evaluator_test.py for the cases
+# this guards against.
+
+# Whole reply is a single option letter, optionally wrapped: "C", "c", "(C)", "C.", "C)".
+_BARE_CHOICE_RE = re.compile(r"^\(?([A-Ja-j])\)?\s*[.):]?\s*$")
+# Explicit marker anywhere in the reply: "answer: C", "the answer is B", "option (D)".
+# The keyword is case-insensitive, but the option letter must be an uppercase,
+# standalone token so we don't grab the first letter of a following word
+# (e.g. "the answer is Iron" must not match "I").
+_LABELED_CHOICE_RE = re.compile(
+    r"(?i:\b(?:answer|option|choice)\b(?:\s+is)?)\s*[:\-]?\s*\(?([A-J])\)?(?![A-Za-z0-9])"
 )
-_OPTION_RE = re.compile(r"\b(?:option|choice)\s*\(?([A-J])\)?\b", re.IGNORECASE)
-_STANDALONE_CHOICE_RE = re.compile(r"\b([A-J])\b", re.IGNORECASE)
+# Leading choice marker: "(C) ...", "C) ...", "C. ...", "C: ...", "C - ...". A trailing
+# marker delimiter (rather than a bare space) is what distinguishes a label from prose
+# such as "A bird ..." or "I think ...".
+_LEADING_MARKER_RE = re.compile(r"^\(([A-J])\)|^([A-J])\s*[).:\-]")
+# Last resort: a standalone uppercase option letter in free text (e.g. "... so C").
+# "A" and "I" are excluded here because in prose they are overwhelmingly the English
+# article and pronoun rather than labels; genuine A/I answers are recovered by the
+# higher-precision patterns above. If more than one distinct candidate remains the
+# answer is ambiguous and we decline to guess.
+_STANDALONE_CHOICE_RE = re.compile(r"\b([A-J])\b")
 
 
 def _extract_choice_letter(text: str) -> str | None:
@@ -20,17 +41,23 @@ def _extract_choice_letter(text: str) -> str | None:
         return None
     stripped = text.strip()
 
-    match = _CHOICE_AT_START_RE.search(stripped)
+    match = _BARE_CHOICE_RE.match(stripped)
     if match:
         return match.group(1).upper()
 
-    match = _OPTION_RE.search(stripped)
+    match = _LABELED_CHOICE_RE.search(stripped)
     if match:
-        return match.group(1).upper()
+        return match.group(1)
 
-    match = _STANDALONE_CHOICE_RE.search(stripped)
+    match = _LEADING_MARKER_RE.match(stripped)
     if match:
-        return match.group(1).upper()
+        return match.group(1) or match.group(2)
+
+    candidates = [
+        letter for letter in _STANDALONE_CHOICE_RE.findall(stripped) if letter not in ("A", "I")
+    ]
+    if len(set(candidates)) == 1:
+        return candidates[0]
 
     return None
 
